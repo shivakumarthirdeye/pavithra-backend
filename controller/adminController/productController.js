@@ -317,3 +317,20 @@ export const deleteProdcut = async (req, res, next) => {
         return next(new CustomError());
     }
 };
+
+export const getFeaturedProducts = async (req, res, next) => {
+    try {
+        const products = await Product.find({
+            isFeaturedOnApp: true,
+            status: 'PUBLISHED'
+        })
+            .select('productName pricing.finalSalePrice media.photo featurerdImage')
+            .limit(10)
+            .lean();
+
+        return sendResponse(res, 200, { message: 'Featured products fetched', data: products });
+    } catch (err) {
+        console.error("Error in getFeaturedProducts:", err);
+        return next(new CustomError("Failed to fetch featured products", 500));
+    }
+};
