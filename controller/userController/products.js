@@ -270,6 +270,24 @@ export const getProductdetails = async (req, res, next) => {
 
     const data = await Product.findOne({ _id: id }).populate({ path: 'category.productCategory category.productSubcategory', select: 'name' })
 
+    // --------------------------------------------------
+    // NULL CHECK -- REQUIRED
+    //
+    // If no product matches this id (deleted product,
+    // stale/incorrect id saved somewhere like a hero
+    // banner's Button Link, malformed id, etc.), findOne
+    // returns null. Without this check, the very next
+    // line (`const { category, tags } = data`) throws a
+    // TypeError trying to destructure null, which the
+    // catch block below turns into a generic, unhelpful
+    // 500 "Internal Server Error" -- instead of a clear
+    // 404 "Product not found".
+    // --------------------------------------------------
+
+    if (!data) {
+      return next(new CustomError("Product not found", 404));
+    }
+
     const { category, tags } = data;
 
     // Build a query to fetch similar products
@@ -403,6 +421,3 @@ export const getMaximumAmountOfProduct = async (req, res, next) => {
     return next(new CustomError())
   }
 }
-
-
-
