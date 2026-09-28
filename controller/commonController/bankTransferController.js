@@ -1,0 +1,261 @@
+import Order from "../../models/commonModel/orderModel.js";
+import Setting from "../../models/commonModel/settingModel.js";
+import { buildOrderFromCart } from "../../utils/bankTransferOrderBuilder.js";
+
+/*
+ * NEW FILE: nothing existing is modified.
+ * Path: pavithra-backend/controller/commonController/bankTransferController.js
+ */
+
+const adminId = (req) => req.admin?._id ?? req.user?._id;
+
+/*
+ * The app uploads the receipt straight to S3 (signed URL) and sends only the
+ * resulting URL, so no file handling is needed here. We just validate it.
+ */
+const cleanUrl = (u) =>
+    typeof u === "string" && /^https:\/\//i.test(u.trim()) ? u.trim() : null;
+
+const cleanText = (t) => (typeof t === "string" && t.trim() ? t.trim() : undefined);
+
+/* ---------- Bank details ---------- */
+
+// GET /api/settings/bank-details  (user auth)
+export const getBankDetails = async (req, res) => {
+    try {
+        const s = await Setting.findOne({ key: "bankDetails" });
+        if (!s) return res.status(404).json({ message: "Bank details not configured" });
+        res.json(s.value);
+    } catch (e) {
+        console.error("getBankDetails", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+// PUT /api/admin/settings/bank-details  (admin auth)
+export const updateBankDetails = async (req, res) => {
+    try {
+        const { bankName, branch, accountName, accountNumber, ifsc, swift } = req.body;
+        if (!bankName || !accountName || !accountNumber || !ifsc) {
+            return res
+                .status(400)
+                .json({ message: "bankName, accountName, accountNumber and ifsc are required" });
+        }
+        const s = await Setting.findOneAndUpdate(
+            { key: "bankDetails" },
+            { value: { bankName, branch, accountName, accountNumber, ifsc, swift } },
+            { upsert: true, new: true }
+        );
+        res.json(s.value);
+    } catch (e) {
+        console.error("updateBankDetails", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+/* ---------- User (app) ---------- */
+
+// POST /api/user/bank-transfer/orders   (JSON: receiptUrl, referenceNumber?, remarks?, + your order fields)
+export const createBankTransferOrder = async (req, res) => {
+    try {
+        const receiptUrl = cleanUrl(req.body.receiptUrl);
+        const referenceNumber = cleanText(req.body.referenceNumber); // optional in the app
+        const remarks = cleanText(req.body.remarks);
+
+        if (!receiptUrl) {
+            return res.status(400).json({ message: "Receipt is required" });
+        }
+
+        if (referenceNumber) {
+            const dup = await Order.exists({ "bankTransfer.referenceNumber": referenceNumber });
+            if (dup) {
+                return res.status(409).json({ message: "This reference number was already used" });
+            }
+        }
+
+        // Server-side calculation. Must return the order fields plus `amountPayableNow`.
+        const { amountPayableNow, ...orderFields } = await buildOrderFromCart(req);
+        if (!amountPayableNow || amountPayableNow <= 0) {
+            return res.status(400).json({ message: "Invalid payable amount" });
+        }
+
+        const order = new Order({
+            ...orderFields,
+            userId: req.user._id,
+            status: "PENDING",
+            payment: {
+                id: referenceNumber,
+                type: "BANK_TRANSFER",
+                method: "BANK_TRANSFER",
+            },
+            bankTransfer: {
+                verificationStatus: "PENDING_VERIFICATION",
+                amountExpected: amountPayableNow,
+                receiptUrl,
+                referenceNumber,
+                remarks,
+                submittedAt: new Date(),
+            },
+        });
+        await order.save(); // pre-save hook assigns the numeric _id
+
+        res.status(201).json(order);
+    } catch (e) {
+        if (e.code === 11000) {
+            return res.status(409).json({ message: "This reference number was already used" });
+        }
+        console.error("createBankTransferOrder", e);
+        res.status(500).json({ message: "Could not create order" });
+    }
+};
+
+// PATCH /api/user/bank-transfer/orders/:id/resubmit   (JSON: receiptUrl, referenceNumber?, remarks?)
+export const resubmitBankTransfer = async (req, res) => {
+    try {
+        const receiptUrl = cleanUrl(req.body.receiptUrl);
+        const referenceNumber = cleanText(req.body.referenceNumber);
+        const remarks = cleanText(req.body.remarks);
+        if (!receiptUrl) {
+            return res.status(400).json({ message: "Receipt is required" });
+        }
+
+        const order = await Order.findOne({
+            _id: req.params.id,
+            userId: req.user._id,
+            "bankTransfer.verificationStatus": "REJECTED",
+        });
+        if (!order) {
+            return res.status(404).json({ message: "Order not found or not rejected" });
+        }
+
+        order.bankTransfer.history.push({
+            receiptUrl: order.bankTransfer.receiptUrl,
+            referenceNumber: order.bankTransfer.referenceNumber,
+            submittedAt: order.bankTransfer.submittedAt,
+            rejectionReason: order.bankTransfer.rejectionReason,
+        });
+        order.bankTransfer.receiptUrl = receiptUrl;
+        order.bankTransfer.referenceNumber = referenceNumber;
+        order.bankTransfer.remarks = remarks;
+        order.bankTransfer.submittedAt = new Date();
+        order.bankTransfer.rejectionReason = undefined;
+        order.bankTransfer.verificationStatus = "PENDING_VERIFICATION";
+        order.payment.id = referenceNumber;
+        await order.save();
+
+        res.json(order);
+    } catch (e) {
+        if (e.code === 11000) {
+            return res.status(409).json({ message: "This reference number was already used" });
+        }
+        console.error("resubmitBankTransfer", e);
+        res.status(500).json({ message: "Could not resubmit receipt" });
+    }
+};
+
+// GET /api/user/bank-transfer/orders
+export const getMyBankTransferOrders = async (req, res) => {
+    try {
+        const orders = await Order.find({
+            userId: req.user._id,
+            "payment.method": "BANK_TRANSFER",
+        }).sort({ createdAt: -1 });
+        res.json(orders);
+    } catch (e) {
+        console.error("getMyBankTransferOrders", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+/* ---------- Admin ---------- */
+
+// GET /api/admin/orders/bank-transfer?verificationStatus=PENDING_VERIFICATION
+export const adminListBankTransfers = async (req, res) => {
+    try {
+        const { verificationStatus } = req.query;
+        const filter = { "payment.method": "BANK_TRANSFER" };
+        if (verificationStatus) {
+            filter["bankTransfer.verificationStatus"] = verificationStatus;
+        }
+
+        const orders = await Order.find(filter)
+            .sort({ "bankTransfer.submittedAt": -1 })
+            .populate("userId", "name email phone");
+        res.json(orders);
+    } catch (e) {
+        console.error("adminListBankTransfers", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+// PATCH /api/admin/orders/:id/bank-transfer/verify   body: { amountReceived }
+export const adminVerifyBankTransfer = async (req, res) => {
+    try {
+        const amountReceived = Number(req.body.amountReceived);
+        if (!amountReceived || amountReceived <= 0) {
+            return res.status(400).json({ message: "amountReceived is required" });
+        }
+
+        const order = await Order.findOne({
+            _id: req.params.id,
+            "bankTransfer.verificationStatus": "PENDING_VERIFICATION",
+        });
+        if (!order) {
+            return res.status(404).json({ message: "Order not awaiting verification" });
+        }
+
+        if (amountReceived < order.bankTransfer.amountExpected) {
+            return res.status(400).json({ message: "Amount received is less than expected" });
+        }
+
+        const isAdvance = order.bankTransfer.amountExpected < order.grandTotal;
+
+        order.status = "CHARGED";
+        order.payment.status = isAdvance ? "Ad Paid" : "Fully Paid";
+        order.paidAmount = amountReceived;
+        if (isAdvance) {
+            order.advancePaid = amountReceived;
+            order.pendingAmount = order.grandTotal - amountReceived;
+        }
+        order.bankTransfer.verificationStatus = "VERIFIED";
+        order.bankTransfer.amountReceived = amountReceived;
+        order.bankTransfer.verifiedBy = adminId(req);
+        order.bankTransfer.verifiedAt = new Date();
+        await order.save();
+
+        // ADAPT (optional): do here whatever your HDFC/Razorpay success handler does
+        // after payment (product status -> CONFIRMED, email / push notification).
+        res.json(order);
+    } catch (e) {
+        console.error("adminVerifyBankTransfer", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
+// PATCH /api/admin/orders/:id/bank-transfer/reject   body: { reason }
+export const adminRejectBankTransfer = async (req, res) => {
+    try {
+        const reason = req.body.reason?.trim();
+        if (!reason) {
+            return res.status(400).json({ message: "Rejection reason is required" });
+        }
+
+        const order = await Order.findOneAndUpdate(
+            { _id: req.params.id, "bankTransfer.verificationStatus": "PENDING_VERIFICATION" },
+            {
+                "bankTransfer.verificationStatus": "REJECTED",
+                "bankTransfer.rejectionReason": reason,
+                "bankTransfer.verifiedBy": adminId(req),
+                "bankTransfer.verifiedAt": new Date(),
+            },
+            { new: true }
+        );
+        if (!order) {
+            return res.status(404).json({ message: "Order not awaiting verification" });
+        }
+        res.json(order);
+    } catch (e) {
+        console.error("adminRejectBankTransfer", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};

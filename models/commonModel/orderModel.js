@@ -136,7 +136,8 @@ const orderSchema = new Schema({
         },
         method: {
             type: String,
-            enum: ['RAZORPAY', 'HDFC']
+            // CHANGE: added 'BANK_TRANSFER'
+            enum: ['RAZORPAY', 'HDFC', 'BANK_TRANSFER']
         }
 
     },
@@ -195,6 +196,31 @@ const orderSchema = new Schema({
     },
     paidAmount: {
         type: Number,
+    },
+
+    // CHANGE: new optional block, only present on bank-transfer orders
+    bankTransfer: {
+        verificationStatus: {
+            type: String,
+            enum: ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED']
+        },
+        amountExpected: { type: Number },
+        amountReceived: { type: Number },
+        receiptUrl: { type: String },
+        referenceNumber: { type: String },
+        remarks: { type: String },
+        submittedAt: { type: Date },
+        verifiedBy: { type: Schema.Types.ObjectId },
+        verifiedAt: { type: Date },
+        rejectionReason: { type: String },
+        history: [
+            {
+                receiptUrl: String,
+                referenceNumber: String,
+                submittedAt: Date,
+                rejectionReason: String
+            }
+        ]
     }
 
 }, { timestamps: true })
@@ -207,6 +233,13 @@ orderSchema.pre("save", async function (next) {
 
     next();
 })
+
+// CHANGE: one reference number can only be used on one order.
+// Partial index: existing orders (no bankTransfer.referenceNumber) are ignored.
+orderSchema.index(
+    { 'bankTransfer.referenceNumber': 1 },
+    { unique: true, partialFilterExpression: { 'bankTransfer.referenceNumber': { $type: 'string' } } }
+);
 
 const Order = mongoose.model('Order', orderSchema)
 export default Order

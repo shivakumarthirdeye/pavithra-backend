@@ -9,6 +9,7 @@ import userRoutes from './routes/userRoutes.js'
 import adminRoutes from './routes/adminRoutes.js'
 import commonRoutes from './routes/commonRoutes.js'
 import { wss } from './config/websocket.js'
+import { userBankTransferRoutes, adminBankTransferRoutes } from './routes/bankTransferRoutes.js'
 import http from 'http'
 
 
@@ -31,7 +32,8 @@ app.use(fileUpload())
 app.get('/', (req, res) => {
   res.send('Backend is running!');
 });
-
+app.use('/api/admin/bank-transfer', adminBankTransferRoutes)
+app.use('/api/user/bank-transfer', userBankTransferRoutes)
 //admin routes
 app.use('/api/admin', adminRoutes);
 
