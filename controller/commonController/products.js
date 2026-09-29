@@ -3,15 +3,9 @@ import sendResponse from "../../utils/sendResponse.js";
 
 export const getFeaturedProducts = async (req, res) => {
   try {
-    // TEMP DIAGNOSTIC — remove after checking
-    const all = await Product.find({}).select("productName status isFeaturedOnApp").lean();
-    console.log("ALL PRODUCTS:", JSON.stringify(all, null, 2));
-
-    const products = await Product.find({
-      isFeaturedOnApp: true,
-      status: "PUBLISHED"
-    })
-      .select("productName pricing.finalSalePrice media.photo featurerdImage")
+    const products = await Product.find({ isFeaturedOnApp: true })
+      .select("productName pricing.finalSalePrice media.photo featurerdImage status")
+      .sort({ updatedAt: -1 })
       .limit(10)
       .lean();
 

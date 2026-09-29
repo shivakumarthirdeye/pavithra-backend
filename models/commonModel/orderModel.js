@@ -83,7 +83,11 @@ const orderSchema = new Schema({
                     {
                         name: {
                             type: String,
-                            enum: ["NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP"],
+                         enum: [
+  "NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP",
+  "NEW ORDER PLACED", "50% ADVANCE PAID", "PRODUCT READY",
+  "FULL PAYMENT RECEIVED", "OUT FOR DELIVERY", "CANCELLED"
+],
                             default: "NEW"
                         },
                         date: {

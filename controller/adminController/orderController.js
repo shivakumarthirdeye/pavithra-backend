@@ -3,7 +3,7 @@ import Order from "../../models/commonModel/orderModel.js";
 import Review from "../../models/commonModel/reviewsModel.js";
 import CustomError from "../../utils/customError.js";
 import sendResponse from "../../utils/sendResponse.js";
-
+import { FLOW, MTO_ALL, latestName, isMtoOnlyStatus, expandStatusFilter } from '../../utils/madeToOrderStatus.js';
 
 
 export const getOrderStatistics = async (req, res, next) => {
@@ -156,10 +156,11 @@ export const getAllOrder = async (req, res, next) => {
             },
 
             // Match only the documents where the last status matches filter
+                    // Match only the documents where the last status matches filter
             ...(status
                 ? [{
                     $match: {
-                        "status.name": { $in: status.split(",") }
+                        "status.name": { $in: expandStatusFilter(status) }
                     }
                 }]
                 : []),
