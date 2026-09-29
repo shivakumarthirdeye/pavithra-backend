@@ -18,16 +18,16 @@ import { publishOtpIN } from "../../utils/publiseSNS.js";
 import Otp from "../../models/commonModel/otpModel.js";
 import otpGenerator from "otp-generator";
 
-
 // ============================================================
 // TEST NUMBERS — bypass real SMS delivery.
-// Keyed in E.164 format (+91XXXXXXXXXX) to match toE164() below.
+// Keys are stored in E.164 format.
+// Example: +918008363456
+//
 // Remove this once DLT registration is approved and real
 // OTP delivery works for all numbers.
 // ============================================================
 
 const TEST_PHONE_NUMBERS = {};
-
 
 // ============================================================
 // HELPERS
@@ -39,65 +39,196 @@ const normalizeEmail = (email) => {
     : "";
 };
 
-const normalizePhone = (phone) => {
-  if (!phone) return "";
-
-  const digits = String(phone).replace(/\D/g, "");
-
-  if (digits.length === 10) {
-    return `+91${digits}`;
+/**
+ * Normalize country code dynamically.
+ *
+ * Examples:
+ *
+ * "+91"  -> "+91"
+ * "91"   -> "+91"
+ * "+1"   -> "+1"
+ * "1"    -> "+1"
+ * "+44"  -> "+44"
+ * "971"  -> "+971"
+ *
+ * +91 remains the fallback only when no country code
+ * is supplied, preserving the existing Indian behavior.
+ */
+const normalizeCountryCode = (countryCode = "+91") => {
+  if (!countryCode) {
+    return "+91";
   }
 
-  if (digits.length === 12 && digits.startsWith("91")) {
-    return `+${digits}`;
-  }
+  const digits = String(countryCode).replace(/\D/g, "");
 
-  if (digits.length === 11 && digits.startsWith("0")) {
-    return `+91${digits.slice(1)}`;
+  if (!digits) {
+    return "+91";
   }
 
   return `+${digits}`;
 };
 
-// Converts whatever shape of Indian number we were given into the
-// E.164 format AWS SNS requires (+91XXXXXXXXXX). DB storage and all
-// lookups keep using the bare normalizedPhone as before — this
-// conversion happens only right before the number touches SNS or
-// the test-number map.
-//
-// Different clients normalize differently before this ever reaches
-// the backend:
-//   - mobile app strips the country code entirely -> "9876543210" (10 digits)
-//   - web app strips only non-digits, country code stays -> "919876543210" (12 digits)
-//   - some inputs may keep a leading trunk "0" -> "09876543210" (11 digits)
-// This handles all three rather than assuming one shape.
-const toE164 = (rawPhone) => {
-  if (!rawPhone) return "";
-
-  const digits = String(rawPhone).replace(/\D/g, "");
-
-  if (digits.length === 10) {
-    // Bare 10-digit Indian number (e.g. from the mobile app)
-    return `+91${digits}`;
+/**
+ * Normalize phone number for DATABASE STORAGE.
+ *
+ * Database format:
+ *
+ * India:
+ * countryCode: "+91"
+ * phone: "918008363456"
+ *
+ * USA:
+ * countryCode: "+1"
+ * phone: "14155551234"
+ *
+ * UK:
+ * countryCode: "+44"
+ * phone: "447911123456"
+ *
+ * UAE:
+ * countryCode: "+971"
+ * phone: "971501234567"
+ *
+ * The country code is stored separately in countryCode,
+ * while phone contains the country-code digits as prefix.
+ */
+const normalizePhone = (
+  phone,
+  countryCode = "+91"
+) => {
+  if (!phone) {
+    return "";
   }
 
-  if (digits.length === 12 && digits.startsWith("91")) {
-    // Country code present but no '+' (e.g. from the web app)
-    return `+${digits}`;
+  const normalizedCountryCode =
+    normalizeCountryCode(countryCode);
+
+  const countryDigits =
+    normalizedCountryCode.replace(/\D/g, "");
+
+  let phoneDigits =
+    String(phone).replace(/\D/g, "");
+
+  if (!phoneDigits) {
+    return "";
   }
 
-  if (digits.length === 11 && digits.startsWith("0")) {
-    // Leading trunk-prefix 0
-    return `+91${digits.slice(1)}`;
+  /**
+   * Remove local trunk prefix.
+   *
+   * Example:
+   * 08008363456 -> 8008363456
+   */
+  if (
+    phoneDigits.startsWith("0") &&
+    !phoneDigits.startsWith(countryDigits)
+  ) {
+    phoneDigits = phoneDigits.replace(/^0+/, "");
   }
 
-  // Fallback — assume digits already include a country code
-  return `+${digits}`;
+  /**
+   * Phone already contains the country code.
+   *
+   * Example:
+   *
+   * +918008363456 -> 918008363456
+   * 918008363456  -> 918008363456
+   *
+   * Do not add the country code again.
+   */
+  if (phoneDigits.startsWith(countryDigits)) {
+    return phoneDigits;
+  }
+
+  /**
+   * Local phone number.
+   *
+   * Example:
+   *
+   * phone = 8008363456
+   * countryCode = +91
+   *
+   * result = 918008363456
+   */
+  return `${countryDigits}${phoneDigits}`;
 };
 
-// Generates OTP, applying test-number override if applicable.
-// Returns { otp, isTest }.
-const generatePhoneOtp = (normalizedPhone) => {
+/**
+ * Converts the database phone representation into E.164
+ * format required by AWS SNS.
+ *
+ * DATABASE:
+ *
+ * countryCode: "+91"
+ * phone: "918008363456"
+ *
+ * SNS:
+ *
+ * "+918008363456"
+ *
+ * USA:
+ *
+ * countryCode: "+1"
+ * phone: "14155551234"
+ *
+ * SNS:
+ *
+ * "+14155551234"
+ */
+const toE164 = (
+  rawPhone,
+  countryCode = "+91"
+) => {
+  if (!rawPhone) {
+    return "";
+  }
+
+  const normalizedCountryCode =
+    normalizeCountryCode(countryCode);
+
+  const countryDigits =
+    normalizedCountryCode.replace(/\D/g, "");
+
+  let phoneDigits =
+    String(rawPhone).replace(/\D/g, "");
+
+  if (!phoneDigits) {
+    return "";
+  }
+
+  /**
+   * Remove local trunk prefix.
+   */
+  if (
+    phoneDigits.startsWith("0") &&
+    !phoneDigits.startsWith(countryDigits)
+  ) {
+    phoneDigits = phoneDigits.replace(/^0+/, "");
+  }
+
+  /**
+   * Already contains country code.
+   */
+  if (phoneDigits.startsWith(countryDigits)) {
+    return `+${phoneDigits}`;
+  }
+
+  /**
+   * Local number.
+   */
+  return `+${countryDigits}${phoneDigits}`;
+};
+
+/**
+ * Generates phone OTP.
+ *
+ * The test-number lookup uses E.164 format so it works
+ * consistently regardless of how the phone number arrived.
+ */
+const generatePhoneOtp = (
+  normalizedPhone,
+  countryCode = "+91"
+) => {
   let otp = otpGenerator.generate(6, {
     digits: true,
     lowerCaseAlphabets: false,
@@ -105,48 +236,129 @@ const generatePhoneOtp = (normalizedPhone) => {
     specialChars: false,
   });
 
-  const e164 = toE164(normalizedPhone);
-  const isTest = Boolean(TEST_PHONE_NUMBERS[e164]);
+  const e164 =
+    toE164(
+      normalizedPhone,
+      countryCode
+    );
+
+  const isTest =
+    Boolean(TEST_PHONE_NUMBERS[e164]);
 
   if (isTest) {
-    otp = TEST_PHONE_NUMBERS[e164];
-    console.log("[TEST MODE] Using fixed OTP for:", normalizedPhone);
+    otp =
+      TEST_PHONE_NUMBERS[e164];
+
+    console.log(
+      "[TEST MODE] Using fixed OTP for:",
+      e164
+    );
   }
 
-  return { otp, isTest };
+  return {
+    otp,
+    isTest,
+  };
 };
 
-// Sends OTP via SNS unless it's a test number (skips real SMS + cost).
-// Converts to E.164 right before calling SNS. Returns true/false so
-// callers can decide whether to surface a failure to the client.
-const sendPhoneOtp = async (normalizedPhone, otp, isTest) => {
-  console.log("========== PHONE OTP SEND ==========");
-  console.log("Phone:", normalizedPhone);
-  console.log("OTP:", otp);
-  console.log("Test mode:", isTest);
+/**
+ * Sends OTP through AWS SNS unless this is a test number.
+ *
+ * normalizedPhone is the DATABASE representation.
+ * Before SNS, it is converted to E.164.
+ */
+const sendPhoneOtp = async (
+  normalizedPhone,
+  otp,
+  isTest,
+  countryCode = "+91"
+) => {
+  console.log(
+    "========== PHONE OTP SEND =========="
+  );
+
+  const e164Phone =
+    toE164(
+      normalizedPhone,
+      countryCode
+    );
+
+  console.log(
+    "Country Code:",
+    countryCode
+  );
+
+  console.log(
+    "Stored Phone:",
+    normalizedPhone
+  );
+
+  console.log(
+    "SMS Phone:",
+    e164Phone
+  );
+
+  console.log(
+    "OTP:",
+    otp
+  );
+
+  console.log(
+    "Test mode:",
+    isTest
+  );
 
   if (isTest) {
-    console.log("[TEST MODE] SNS skipped for:", normalizedPhone);
-    console.log("[TEST MODE] Use OTP:", otp);
-    console.log("====================================");
+    console.log(
+      "[TEST MODE] SNS skipped for:",
+      e164Phone
+    );
+
+    console.log(
+      "[TEST MODE] Use OTP:",
+      otp
+    );
+
+    console.log(
+      "===================================="
+    );
+
     return true;
   }
 
   try {
-    const sent = await publishOtpIN(normalizedPhone, otp);
+    const sent =
+      await publishOtpIN(
+        e164Phone,
+        otp
+      );
 
     if (sent) {
-      console.log("[SMS SEND SUCCESS] SNS accepted OTP for:", normalizedPhone);
+      console.log(
+        "[SMS SEND SUCCESS] SNS accepted OTP for:",
+        e164Phone
+      );
     } else {
-      console.log("[SMS SEND FAILED] SNS did not send OTP for:", normalizedPhone);
+      console.log(
+        "[SMS SEND FAILED] SNS did not send OTP for:",
+        e164Phone
+      );
     }
 
-    console.log("====================================");
+    console.log(
+      "===================================="
+    );
 
     return sent;
   } catch (error) {
-    console.error("[SMS SEND ERROR]:", error);
-    console.log("====================================");
+    console.error(
+      "[SMS SEND ERROR]:",
+      error
+    );
+
+    console.log(
+      "===================================="
+    );
 
     return false;
   }
@@ -157,7 +369,11 @@ const sendPhoneOtp = async (normalizedPhone, otp, isTest) => {
 // POST /register
 // ============================================================
 
-export const register = async (req, res, next) => {
+export const register = async (
+  req,
+  res,
+  next
+) => {
   try {
     const {
       firstName,
@@ -167,19 +383,26 @@ export const register = async (req, res, next) => {
       countryCode,
     } = req.body;
 
-    console.log("[REGISTER] Request received:", {
-      firstName,
-      lastName,
-      phone,
-      email,
-      countryCode,
-    });
+    console.log(
+      "[REGISTER] Request received:",
+      {
+        firstName,
+        lastName,
+        phone,
+        email,
+        countryCode,
+      }
+    );
 
     // ----------------------------------------------------------
     // Validate required fields
     // ----------------------------------------------------------
 
-    if (!firstName || !phone || !email) {
+    if (
+      !firstName ||
+      !phone ||
+      !email
+    ) {
       return next(
         new CustomError(
           "First name, phone number and email are required",
@@ -192,18 +415,35 @@ export const register = async (req, res, next) => {
     // Normalize email and phone
     // ----------------------------------------------------------
 
-    const normalizedEmail = normalizeEmail(email);
-    const normalizedPhone = normalizePhone(phone);
+    const normalizedEmail =
+      normalizeEmail(email);
+
+    const normalizedCountryCode =
+      normalizeCountryCode(
+        countryCode
+      );
+
+    const normalizedPhone =
+      normalizePhone(
+        phone,
+        normalizedCountryCode
+      );
 
     if (!normalizedEmail) {
       return next(
-        new CustomError("Email is required", 400)
+        new CustomError(
+          "Email is required",
+          400
+        )
       );
     }
 
     if (!normalizedPhone) {
       return next(
-        new CustomError("Phone number is required", 400)
+        new CustomError(
+          "Phone number is required",
+          400
+        )
       );
     }
 
@@ -212,9 +452,11 @@ export const register = async (req, res, next) => {
     // Does verified user already exist with this email?
     // ----------------------------------------------------------
 
-    const existingUserByEmail = await User.findOne({
-      email: normalizedEmail,
-    });
+    const existingUserByEmail =
+      await User.findOne({
+        email:
+          normalizedEmail,
+      });
 
     if (existingUserByEmail) {
       console.log(
@@ -232,17 +474,28 @@ export const register = async (req, res, next) => {
 
     // ----------------------------------------------------------
     // CHECK 2:
-    // Does verified user already exist with this phone?
+    // Does verified user already exist with this
+    // country code + phone?
     // ----------------------------------------------------------
 
-    const existingUserByPhone = await User.findOne({
-      phone: normalizedPhone,
-    });
+    const existingUserByPhone =
+      await User.findOne({
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
+      });
 
     if (existingUserByPhone) {
       console.log(
         "[REGISTER] Duplicate phone:",
-        normalizedPhone
+        {
+          countryCode:
+            normalizedCountryCode,
+          phone:
+            normalizedPhone,
+        }
       );
 
       return next(
@@ -260,36 +513,36 @@ export const register = async (req, res, next) => {
     const registrationData = {
       ...req.body,
 
-      firstName: firstName.trim(),
+      firstName:
+        firstName.trim(),
 
       lastName:
         typeof lastName === "string"
           ? lastName.trim()
           : "",
 
-      phone: normalizedPhone,
+      phone:
+        normalizedPhone,
 
-      email: normalizedEmail,
+      email:
+        normalizedEmail,
 
       countryCode:
-        countryCode || "+91",
+        normalizedCountryCode,
     };
 
     // ----------------------------------------------------------
     // Save/update pending registration
-    //
-    // Important:
-    // If the user started signup but did not verify OTP,
-    // we update the same pending registration instead of
-    // creating multiple pending records.
     // ----------------------------------------------------------
 
     await notVerfied.findOneAndUpdate(
       {
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       },
       {
-        $set: registrationData,
+        $set:
+          registrationData,
       },
       {
         upsert: true,
@@ -298,24 +551,44 @@ export const register = async (req, res, next) => {
     );
 
     // ----------------------------------------------------------
-    // Delete old signup OTPs for this phone
+    // Delete old signup OTPs
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "SIGNUP",
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "SIGNUP",
     });
 
     // ----------------------------------------------------------
-    // Generate new OTP (test override applied if applicable)
+    // Generate new OTP
     // ----------------------------------------------------------
 
-    const { otp: otpPhone, isTest } = generatePhoneOtp(normalizedPhone);
+    const {
+      otp: otpPhone,
+      isTest,
+    } =
+      generatePhoneOtp(
+        normalizedPhone,
+        normalizedCountryCode
+      );
 
     console.log(
       "[REGISTER] OTP generated for:",
-      normalizedPhone
+      {
+        countryCode:
+          normalizedCountryCode,
+        phone:
+          normalizedPhone,
+      }
     );
 
     // ----------------------------------------------------------
@@ -323,17 +596,33 @@ export const register = async (req, res, next) => {
     // ----------------------------------------------------------
 
     await Otp.create({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "SIGNUP",
-      otp: otpPhone,
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "SIGNUP",
+
+      otp:
+        otpPhone,
     });
 
     // ----------------------------------------------------------
     // Send OTP
     // ----------------------------------------------------------
 
-    const sent = await sendPhoneOtp(normalizedPhone, otpPhone, isTest);
+    const sent =
+      await sendPhoneOtp(
+        normalizedPhone,
+        otpPhone,
+        isTest,
+        normalizedCountryCode
+      );
 
     if (!sent) {
       return next(
@@ -352,7 +641,8 @@ export const register = async (req, res, next) => {
       res,
       200,
       {
-        message: "OTP sent successfully",
+        message:
+          "OTP sent successfully",
       }
     );
 
@@ -381,7 +671,6 @@ export const register = async (req, res, next) => {
     );
   }
 };
-
 
 // ============================================================
 // VERIFY EMAIL OTP REGISTRATION
@@ -415,10 +704,11 @@ export const verifyOtpController = async (
     // Verify email OTP
     // ----------------------------------------------------------
 
-    const isValid = await verifyOtp(
-      normalizedEmail,
-      otp.trim()
-    );
+    const isValid =
+      await verifyOtp(
+        normalizedEmail,
+        otp.trim()
+      );
 
     if (!isValid) {
       return next(
@@ -435,7 +725,8 @@ export const verifyOtpController = async (
 
     const getUserData =
       await notVerfied.findOne({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
     if (!getUserData) {
@@ -459,12 +750,14 @@ export const verifyOtpController = async (
 
     const existingUser =
       await User.findOne({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
     if (existingUser) {
       await notVerfied.findOneAndDelete({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
       return next(
@@ -480,14 +773,17 @@ export const verifyOtpController = async (
     // ----------------------------------------------------------
 
     const user =
-      await User.create(userData);
+      await User.create(
+        userData
+      );
 
     // ----------------------------------------------------------
     // Delete temporary registration
     // ----------------------------------------------------------
 
     await notVerfied.findOneAndDelete({
-      email: normalizedEmail,
+      email:
+        normalizedEmail,
     });
 
     // ----------------------------------------------------------
@@ -495,13 +791,20 @@ export const verifyOtpController = async (
     // ----------------------------------------------------------
 
     const payload = {
-      _id: user._id,
-      firstName: user.firstName,
-      email: user.email,
+      _id:
+        user._id,
+
+      firstName:
+        user.firstName,
+
+      email:
+        user.email,
     };
 
     const token =
-      JwtService.sign(payload);
+      JwtService.sign(
+        payload
+      );
 
     // ----------------------------------------------------------
     // Admin notification
@@ -509,14 +812,22 @@ export const verifyOtpController = async (
 
     const notification =
       await Notification.create({
-        title: "New user registered",
-        receiver: "admin",
-        userId: user._id,
+        title:
+          "New user registered",
+
+        receiver:
+          "admin",
+
+        userId:
+          user._id,
       });
 
     await broadcast({
-      type: "admin-notification",
-      data: notification,
+      type:
+        "admin-notification",
+
+      data:
+        notification,
     });
 
     return sendResponse(
@@ -525,7 +836,9 @@ export const verifyOtpController = async (
       {
         message:
           "OTP verified and account created successfully",
+
         user,
+
         token,
       }
     );
@@ -555,7 +868,6 @@ export const verifyOtpController = async (
   }
 };
 
-
 // ============================================================
 // VERIFY PHONE OTP REGISTRATION
 // POST /verify-phone-otp
@@ -569,6 +881,7 @@ export const verifyPhoneOtpController = async (
   const {
     phone,
     otp,
+    countryCode,
   } = req.body;
 
   console.log(
@@ -576,6 +889,7 @@ export const verifyPhoneOtpController = async (
     {
       phone,
       otp,
+      countryCode,
     }
   );
 
@@ -589,8 +903,20 @@ export const verifyPhoneOtpController = async (
   }
 
   try {
+    // ----------------------------------------------------------
+    // Normalize country code + phone
+    // ----------------------------------------------------------
+
+    const normalizedCountryCode =
+      normalizeCountryCode(
+        countryCode
+      );
+
     const normalizedPhone =
-      normalizePhone(phone);
+      normalizePhone(
+        phone,
+        normalizedCountryCode
+      );
 
     // ----------------------------------------------------------
     // Verify OTP
@@ -621,7 +947,11 @@ export const verifyPhoneOtpController = async (
 
     const getUserData =
       await notVerfied.findOne({
-        phone: normalizedPhone,
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
       });
 
     if (!getUserData) {
@@ -651,18 +981,26 @@ export const verifyPhoneOtpController = async (
     userData.phone =
       normalizedPhone;
 
+    userData.countryCode =
+      normalizedCountryCode;
+
     // ----------------------------------------------------------
     // CHECK EMAIL AGAIN
     // ----------------------------------------------------------
 
     const existingUserByEmail =
       await User.findOne({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
     if (existingUserByEmail) {
       await notVerfied.findOneAndDelete({
-        phone: normalizedPhone,
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
       });
 
       return next(
@@ -679,12 +1017,20 @@ export const verifyPhoneOtpController = async (
 
     const existingUserByPhone =
       await User.findOne({
-        phone: normalizedPhone,
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
       });
 
     if (existingUserByPhone) {
       await notVerfied.findOneAndDelete({
-        phone: normalizedPhone,
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
       });
 
       return next(
@@ -700,14 +1046,20 @@ export const verifyPhoneOtpController = async (
     // ----------------------------------------------------------
 
     const user =
-      await User.create(userData);
+      await User.create(
+        userData
+      );
 
     // ----------------------------------------------------------
     // Remove temporary registration
     // ----------------------------------------------------------
 
     await notVerfied.findOneAndDelete({
-      phone: normalizedPhone,
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
     });
 
     // ----------------------------------------------------------
@@ -715,14 +1067,26 @@ export const verifyPhoneOtpController = async (
     // ----------------------------------------------------------
 
     const payload = {
-      _id: user._id,
-      firstName: user.firstName,
-      phone: user.phone,
-      email: user.email,
+      _id:
+        user._id,
+
+      firstName:
+        user.firstName,
+
+      phone:
+        user.phone,
+
+      countryCode:
+        user.countryCode,
+
+      email:
+        user.email,
     };
 
     const token =
-      JwtService.sign(payload);
+      JwtService.sign(
+        payload
+      );
 
     // ----------------------------------------------------------
     // Admin notification
@@ -730,14 +1094,22 @@ export const verifyPhoneOtpController = async (
 
     const notification =
       await Notification.create({
-        title: "New user registered",
-        receiver: "admin",
-        userId: user._id,
+        title:
+          "New user registered",
+
+        receiver:
+          "admin",
+
+        userId:
+          user._id,
       });
 
     await broadcast({
-      type: "admin-notification",
-      data: notification,
+      type:
+        "admin-notification",
+
+      data:
+        notification,
     });
 
     console.log(
@@ -751,7 +1123,9 @@ export const verifyPhoneOtpController = async (
       {
         message:
           "OTP verified and account created successfully",
+
         user,
+
         token,
       }
     );
@@ -782,7 +1156,6 @@ export const verifyPhoneOtpController = async (
   }
 };
 
-
 // ============================================================
 // RESEND REGISTRATION OTP
 // POST /resendOtpForRegistration
@@ -796,6 +1169,7 @@ export const resendOtpForRegistration = async (
   try {
     const {
       phone,
+      countryCode,
     } = req.body;
 
     if (!phone) {
@@ -807,8 +1181,20 @@ export const resendOtpForRegistration = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // Normalize country code + phone
+    // ----------------------------------------------------------
+
+    const normalizedCountryCode =
+      normalizeCountryCode(
+        countryCode
+      );
+
     const normalizedPhone =
-      normalizePhone(phone);
+      normalizePhone(
+        phone,
+        normalizedCountryCode
+      );
 
     // ----------------------------------------------------------
     // Check whether verified user already exists
@@ -816,7 +1202,11 @@ export const resendOtpForRegistration = async (
 
     const existingUser =
       await User.findOne({
-        phone: normalizedPhone,
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
       });
 
     if (existingUser) {
@@ -833,33 +1223,64 @@ export const resendOtpForRegistration = async (
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "SIGNUP",
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "SIGNUP",
     });
 
     // ----------------------------------------------------------
-    // Generate new OTP (test override applied if applicable)
+    // Generate new OTP
     // ----------------------------------------------------------
 
-    const { otp: OTP, isTest } = generatePhoneOtp(normalizedPhone);
+    const {
+      otp: OTP,
+      isTest,
+    } =
+      generatePhoneOtp(
+        normalizedPhone,
+        normalizedCountryCode
+      );
 
     // ----------------------------------------------------------
     // Store OTP
     // ----------------------------------------------------------
 
     await Otp.create({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "SIGNUP",
-      otp: OTP,
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "SIGNUP",
+
+      otp:
+        OTP,
     });
 
     // ----------------------------------------------------------
     // Send OTP
     // ----------------------------------------------------------
 
-    const sent = await sendPhoneOtp(normalizedPhone, OTP, isTest);
+    const sent =
+      await sendPhoneOtp(
+        normalizedPhone,
+        OTP,
+        isTest,
+        normalizedCountryCode
+      );
 
     if (!sent) {
       return next(
@@ -895,7 +1316,6 @@ export const resendOtpForRegistration = async (
   }
 };
 
-
 // ============================================================
 // EMAIL LOGIN
 // POST /login
@@ -925,7 +1345,8 @@ export const userLogin = async (
 
     const isExist =
       await User.findOne({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
     if (!isExist) {
@@ -938,7 +1359,8 @@ export const userLogin = async (
     }
 
     if (
-      isExist.status === "INACTIVE"
+      isExist.status ===
+      "INACTIVE"
     ) {
       return next(
         new CustomError(
@@ -987,7 +1409,6 @@ export const userLogin = async (
   }
 };
 
-
 // ============================================================
 // VERIFY EMAIL LOGIN OTP
 // POST /verifyLogin
@@ -1033,7 +1454,8 @@ export const verifyuserLogin = async (
 
     const user =
       await User.findOne({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
     if (!user) {
@@ -1046,7 +1468,8 @@ export const verifyuserLogin = async (
     }
 
     if (
-      user.status === "INACTIVE"
+      user.status ===
+      "INACTIVE"
     ) {
       return next(
         new CustomError(
@@ -1057,19 +1480,28 @@ export const verifyuserLogin = async (
     }
 
     const payload = {
-      _id: user._id,
-      firstName: user.firstName,
-      email: user.email,
+      _id:
+        user._id,
+
+      firstName:
+        user.firstName,
+
+      email:
+        user.email,
     };
 
     const token =
-      JwtService.sign(payload);
+      JwtService.sign(
+        payload
+      );
 
     return sendResponse(
       res,
       200,
       {
-        data: user,
+        data:
+          user,
+
         token,
       }
     );
@@ -1090,7 +1522,6 @@ export const verifyuserLogin = async (
   }
 };
 
-
 // ============================================================
 // PHONE LOGIN
 // POST /loginWithPhone
@@ -1104,6 +1535,7 @@ export const loginWithPhone = async (
   try {
     const {
       phone,
+      countryCode,
     } = req.body;
 
     if (!phone) {
@@ -1115,13 +1547,35 @@ export const loginWithPhone = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // Normalize country code + phone
+    // ----------------------------------------------------------
+
+    const normalizedCountryCode =
+      normalizeCountryCode(
+        countryCode
+      );
+
     const normalizedPhone =
-      normalizePhone(phone);
+      normalizePhone(
+        phone,
+        normalizedCountryCode
+      );
+
+    // ----------------------------------------------------------
+    // Find active user
+    // ----------------------------------------------------------
 
     const phoneExist =
       await User.findOne({
-        phone: normalizedPhone,
-        status: "ACTIVE",
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
+
+        status:
+          "ACTIVE",
       });
 
     if (!phoneExist) {
@@ -1134,7 +1588,8 @@ export const loginWithPhone = async (
     }
 
     if (
-      phoneExist.status === "INACTIVE"
+      phoneExist.status ===
+      "INACTIVE"
     ) {
       return next(
         new CustomError(
@@ -1144,17 +1599,69 @@ export const loginWithPhone = async (
       );
     }
 
-    // Generate new OTP (test override applied if applicable)
-    const { otp: OTP, isTest } = generatePhoneOtp(normalizedPhone);
+    // ----------------------------------------------------------
+    // Generate new OTP
+    // ----------------------------------------------------------
 
-    await Otp.create({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "LOGIN",
+    const {
       otp: OTP,
+      isTest,
+    } =
+      generatePhoneOtp(
+        normalizedPhone,
+        normalizedCountryCode
+      );
+
+    // ----------------------------------------------------------
+    // Remove previous LOGIN OTPs
+    // ----------------------------------------------------------
+
+    await Otp.deleteMany({
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "LOGIN",
     });
 
-    const sent = await sendPhoneOtp(normalizedPhone, OTP, isTest);
+    // ----------------------------------------------------------
+    // Store OTP
+    // ----------------------------------------------------------
+
+    await Otp.create({
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "LOGIN",
+
+      otp:
+        OTP,
+    });
+
+    // ----------------------------------------------------------
+    // Send OTP
+    // ----------------------------------------------------------
+
+    const sent =
+      await sendPhoneOtp(
+        normalizedPhone,
+        OTP,
+        isTest,
+        normalizedCountryCode
+      );
 
     if (!sent) {
       return next(
@@ -1190,7 +1697,6 @@ export const loginWithPhone = async (
   }
 };
 
-
 // ============================================================
 // VERIFY PHONE LOGIN OTP
 // POST /verifyLoginWithPhone
@@ -1205,6 +1711,7 @@ export const verifyLoginWithPhone = async (
     const {
       otp,
       phone,
+      countryCode,
     } = req.body;
 
     if (!phone || !otp) {
@@ -1216,13 +1723,35 @@ export const verifyLoginWithPhone = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // Normalize country code + phone
+    // ----------------------------------------------------------
+
+    const normalizedCountryCode =
+      normalizeCountryCode(
+        countryCode
+      );
+
     const normalizedPhone =
-      normalizePhone(phone);
+      normalizePhone(
+        phone,
+        normalizedCountryCode
+      );
+
+    // ----------------------------------------------------------
+    // Find active user
+    // ----------------------------------------------------------
 
     const user =
       await User.findOne({
-        status: "ACTIVE",
-        phone: normalizedPhone,
+        status:
+          "ACTIVE",
+
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
       });
 
     if (!user) {
@@ -1234,11 +1763,23 @@ export const verifyLoginWithPhone = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // Check OTP
+    // ----------------------------------------------------------
+
     const otpHolder =
       await Otp.find({
-        phone: normalizedPhone,
-        type: "USER",
-        purpose: "LOGIN",
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
+
+        type:
+          "USER",
+
+        purpose:
+          "LOGIN",
       });
 
     if (
@@ -1251,6 +1792,13 @@ export const verifyLoginWithPhone = async (
         )
       );
     }
+
+    // ----------------------------------------------------------
+    // Verify OTP
+    //
+    // The existing verifyPhoneOtp service is used here
+    // so the current OTP behavior remains intact.
+    // ----------------------------------------------------------
 
     const isValid =
       await verifyPhoneOtp(
@@ -1272,17 +1820,41 @@ export const verifyLoginWithPhone = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // JWT
+    // ----------------------------------------------------------
+
     const token =
       JwtService.sign({
-        _id: user._id,
-        phone: user.phone,
-        email: user.email,
+        _id:
+          user._id,
+
+        phone:
+          user.phone,
+
+        countryCode:
+          user.countryCode,
+
+        email:
+          user.email,
       });
 
+    // ----------------------------------------------------------
+    // Delete remaining LOGIN OTPs
+    // ----------------------------------------------------------
+
     await Otp.deleteMany({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "LOGIN",
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "LOGIN",
     });
 
     return sendResponse(
@@ -1290,7 +1862,9 @@ export const verifyLoginWithPhone = async (
       200,
       {
         token,
+
         user,
+
         message:
           "Login successful",
       }
@@ -1312,7 +1886,6 @@ export const verifyLoginWithPhone = async (
   }
 };
 
-
 // ============================================================
 // RESEND PHONE LOGIN OTP
 // POST /resendOtpForLogin
@@ -1326,6 +1899,7 @@ export const resendOtpForLogin = async (
   try {
     const {
       phone,
+      countryCode,
     } = req.body;
 
     if (!phone) {
@@ -1337,13 +1911,35 @@ export const resendOtpForLogin = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // Normalize country code + phone
+    // ----------------------------------------------------------
+
+    const normalizedCountryCode =
+      normalizeCountryCode(
+        countryCode
+      );
+
     const normalizedPhone =
-      normalizePhone(phone);
+      normalizePhone(
+        phone,
+        normalizedCountryCode
+      );
+
+    // ----------------------------------------------------------
+    // Find active user
+    // ----------------------------------------------------------
 
     const phoneExist =
       await User.findOne({
-        phone: normalizedPhone,
-        status: "ACTIVE",
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          normalizedPhone,
+
+        status:
+          "ACTIVE",
       });
 
     if (!phoneExist) {
@@ -1355,23 +1951,69 @@ export const resendOtpForLogin = async (
       );
     }
 
+    // ----------------------------------------------------------
+    // Delete old LOGIN OTP
+    // ----------------------------------------------------------
+
     await Otp.deleteMany({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "LOGIN",
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "LOGIN",
     });
 
-    // Generate new OTP (test override applied if applicable)
-    const { otp: OTP, isTest } = generatePhoneOtp(normalizedPhone);
+    // ----------------------------------------------------------
+    // Generate new OTP
+    // ----------------------------------------------------------
+
+    const {
+      otp: OTP,
+      isTest,
+    } =
+      generatePhoneOtp(
+        normalizedPhone,
+        normalizedCountryCode
+      );
+
+    // ----------------------------------------------------------
+    // Store OTP
+    // ----------------------------------------------------------
 
     await Otp.create({
-      phone: normalizedPhone,
-      type: "USER",
-      purpose: "LOGIN",
-      otp: OTP,
+      countryCode:
+        normalizedCountryCode,
+
+      phone:
+        normalizedPhone,
+
+      type:
+        "USER",
+
+      purpose:
+        "LOGIN",
+
+      otp:
+        OTP,
     });
 
-    const sent = await sendPhoneOtp(normalizedPhone, OTP, isTest);
+    // ----------------------------------------------------------
+    // Send OTP
+    // ----------------------------------------------------------
+
+    const sent =
+      await sendPhoneOtp(
+        normalizedPhone,
+        OTP,
+        isTest,
+        normalizedCountryCode
+      );
 
     if (!sent) {
       return next(
@@ -1407,7 +2049,6 @@ export const resendOtpForLogin = async (
   }
 };
 
-
 // ============================================================
 // RESEND EMAIL LOGIN OTP
 // POST /resendOtpForLoginWithEmail
@@ -1437,7 +2078,8 @@ export const resendOtpForLoginWithEmail = async (
 
     const isExist =
       await User.findOne({
-        email: normalizedEmail,
+        email:
+          normalizedEmail,
       });
 
     if (!isExist) {
@@ -1450,7 +2092,8 @@ export const resendOtpForLoginWithEmail = async (
     }
 
     if (
-      isExist.status === "INACTIVE"
+      isExist.status ===
+      "INACTIVE"
     ) {
       return next(
         new CustomError(

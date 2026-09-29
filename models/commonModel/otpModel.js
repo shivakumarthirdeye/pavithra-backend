@@ -1,25 +1,56 @@
-import mongoose from 'mongoose';
+import mongoose from "mongoose";
 
-const otpSchema = new mongoose.Schema({
-  email: {
-    type: String,
-    // required: true,
-  },
-  phone: {
-    type: String, // Store as string to include country code
-    required: true,
-  },
-  otp: {
-    type: String,
-    required: true,
-  },
-  createdAt: { 
-    type: Date, 
-    default: Date.now, 
-    expires: 300 // Auto-delete OTP after 5 minutes
-  },
-});
+const otpSchema = new mongoose.Schema(
+  {
+    email: {
+      type: String,
+      trim: true,
+      lowercase: true,
+    },
 
-const Otp = mongoose.model('Otp', otpSchema);
+    countryCode: {
+      type: String,
+      default: "+91",
+      trim: true,
+    },
+
+    phone: {
+      type: String,
+      trim: true,
+    },
+
+    otp: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    type: {
+      type: String,
+      default: "USER",
+      trim: true,
+    },
+
+    purpose: {
+      type: String,
+      trim: true,
+    },
+
+    createdAt: {
+      type: Date,
+      default: Date.now,
+      expires: 300,
+    },
+
+    expiresAt: {
+      type: Date,
+    },
+  },
+  {
+    timestamps: false,
+  }
+);
+
+const Otp = mongoose.model("Otp", otpSchema);
 
 export default Otp;
