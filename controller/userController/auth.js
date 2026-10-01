@@ -1,3 +1,4 @@
+
 import notVerfied from "../../models/userModels/notVerifiedSchema.js";
 import User from "../../models/userModels/user_model.js";
 
@@ -18,16 +19,14 @@ import { publishOtpIN } from "../../utils/publiseSNS.js";
 import Otp from "../../models/commonModel/otpModel.js";
 import otpGenerator from "otp-generator";
 
+
 // ============================================================
 // TEST NUMBERS — bypass real SMS delivery.
-// Keys are stored in E.164 format.
-// Example: +918008363456
-//
-// Remove this once DLT registration is approved and real
-// OTP delivery works for all numbers.
+// Keyed in E.164 format (+91XXXXXXXXXX).
 // ============================================================
 
 const TEST_PHONE_NUMBERS = {};
+
 
 // ============================================================
 // HELPERS
@@ -39,59 +38,182 @@ const normalizeEmail = (email) => {
     : "";
 };
 
-/**
- * Normalize country code dynamically.
- *
- * Examples:
- *
- * "+91"  -> "+91"
- * "91"   -> "+91"
- * "+1"   -> "+1"
- * "1"    -> "+1"
- * "+44"  -> "+44"
- * "971"  -> "+971"
- *
- * +91 remains the fallback only when no country code
- * is supplied, preserving the existing Indian behavior.
- */
-const normalizeCountryCode = (countryCode = "+91") => {
-  if (!countryCode) {
-    return "+91";
+
+// ============================================================
+// PHONE VARIANTS
+//
+// Accepts all of these:
+//
+// 7795330128
+// +917795330128
+// 917795330128
+// +91 7795330128
+// 07795330128
+//
+// Returns all equivalent formats so MongoDB can find the user
+// regardless of which format was previously stored.
+// ============================================================
+
+const getPhoneVariants = (
+  phone,
+  countryCode = "+91"
+) => {
+  if (!phone) {
+    return [];
   }
 
-  const digits = String(countryCode).replace(/\D/g, "");
+  const rawPhone =
+    String(phone).trim();
+
+  const digits =
+    rawPhone.replace(/\D/g, "");
 
   if (!digits) {
-    return "+91";
+    return [];
   }
 
-  return `+${digits}`;
+  let localNumber = "";
+  let e164Number = "";
+
+  const cleanedCountryCode =
+    String(countryCode || "+91")
+      .replace(/\D/g, "");
+
+  // ----------------------------------------------------------
+  // 10 digit number
+  //
+  // 7795330128
+  // ----------------------------------------------------------
+
+  if (digits.length === 10) {
+    localNumber = digits;
+
+    e164Number =
+      `+91${localNumber}`;
+  }
+
+  // ----------------------------------------------------------
+  // 11 digit number with leading 0
+  //
+  // 07795330128
+  // ----------------------------------------------------------
+
+  else if (
+    digits.length === 11 &&
+    digits.startsWith("0")
+  ) {
+    localNumber =
+      digits.slice(1);
+
+    e164Number =
+      `+91${localNumber}`;
+  }
+
+  // ----------------------------------------------------------
+  // 12 digit Indian number
+  //
+  // 917795330128
+  // ----------------------------------------------------------
+
+  else if (
+    digits.length === 12 &&
+    digits.startsWith("91")
+  ) {
+    localNumber =
+      digits.slice(2);
+
+    e164Number =
+      `+91${localNumber}`;
+  }
+
+  // ----------------------------------------------------------
+  // Other country-code formats
+  // ----------------------------------------------------------
+
+  else if (
+    cleanedCountryCode &&
+    digits.startsWith(
+      cleanedCountryCode
+    )
+  ) {
+    localNumber =
+      digits.slice(
+        cleanedCountryCode.length
+      );
+
+    e164Number =
+      `+${cleanedCountryCode}${localNumber}`;
+  }
+
+  // ----------------------------------------------------------
+  // Already supplied with +
+  // ----------------------------------------------------------
+
+  else if (
+    rawPhone.startsWith("+")
+  ) {
+    e164Number =
+      `+${digits}`;
+
+    localNumber =
+      digits;
+  }
+
+  // ----------------------------------------------------------
+  // Fallback
+  // ----------------------------------------------------------
+
+  else {
+    localNumber =
+      digits;
+
+    e164Number =
+      `+${digits}`;
+  }
+
+  const variants = [
+    localNumber,
+
+    // Leading zero
+    localNumber
+      ? `0${localNumber}`
+      : "",
+
+    // India country code without +
+    localNumber
+      ? `91${localNumber}`
+      : "",
+
+    // India E.164
+    localNumber
+      ? `+91${localNumber}`
+      : "",
+
+    // Calculated E.164
+    e164Number,
+  ];
+
+  return variants.filter(
+    (value, index, array) =>
+      value &&
+      array.indexOf(value) === index
+  );
 };
 
-/**
- * Normalize phone number for DATABASE STORAGE.
- *
- * Database format:
- *
- * India:
- * countryCode: "+91"
- * phone: "918008363456"
- *
- * USA:
- * countryCode: "+1"
- * phone: "14155551234"
- *
- * UK:
- * countryCode: "+44"
- * phone: "447911123456"
- *
- * UAE:
- * countryCode: "+971"
- * phone: "971501234567"
- *
- * The country code is stored separately in countryCode,
- * while phone contains the country-code digits as prefix.
- */
+
+// ============================================================
+// NORMALIZE PHONE
+//
+// Internal canonical format:
+//
+// +917795330128
+//
+// This is the format used for:
+// - OTP records
+// - AWS SNS
+// - OTP verification
+// ============================================================
+
 const normalizePhone = (
   phone,
   countryCode = "+91"
@@ -100,150 +222,268 @@ const normalizePhone = (
     return "";
   }
 
-  const normalizedCountryCode =
-    normalizeCountryCode(countryCode);
+  const rawPhone =
+    String(phone).trim();
 
-  const countryDigits =
-    normalizedCountryCode.replace(/\D/g, "");
+  const digits =
+    rawPhone.replace(/\D/g, "");
 
-  let phoneDigits =
-    String(phone).replace(/\D/g, "");
-
-  if (!phoneDigits) {
+  if (!digits) {
     return "";
   }
 
-  /**
-   * Remove local trunk prefix.
-   *
-   * Example:
-   * 08008363456 -> 8008363456
-   */
+  const cleanedCountryCode =
+    String(countryCode || "+91")
+      .replace(/\D/g, "");
+
+  // ----------------------------------------------------------
+  // 10 digits
+  // 7795330128
+  // ----------------------------------------------------------
+
+  if (digits.length === 10) {
+    return `+91${digits}`;
+  }
+
+  // ----------------------------------------------------------
+  // 11 digits with leading zero
+  // 07795330128
+  // ----------------------------------------------------------
+
   if (
-    phoneDigits.startsWith("0") &&
-    !phoneDigits.startsWith(countryDigits)
+    digits.length === 11 &&
+    digits.startsWith("0")
   ) {
-    phoneDigits = phoneDigits.replace(/^0+/, "");
+    return `+91${digits.slice(1)}`;
   }
 
-  /**
-   * Phone already contains the country code.
-   *
-   * Example:
-   *
-   * +918008363456 -> 918008363456
-   * 918008363456  -> 918008363456
-   *
-   * Do not add the country code again.
-   */
-  if (phoneDigits.startsWith(countryDigits)) {
-    return phoneDigits;
+  // ----------------------------------------------------------
+  // 12 digits beginning with 91
+  // 917795330128
+  // ----------------------------------------------------------
+
+  if (
+    digits.length === 12 &&
+    digits.startsWith("91")
+  ) {
+    return `+${digits}`;
   }
 
-  /**
-   * Local phone number.
-   *
-   * Example:
-   *
-   * phone = 8008363456
-   * countryCode = +91
-   *
-   * result = 918008363456
-   */
-  return `${countryDigits}${phoneDigits}`;
+  // ----------------------------------------------------------
+  // Number already has +
+  // ----------------------------------------------------------
+
+  if (
+    rawPhone.startsWith("+")
+  ) {
+    return `+${digits}`;
+  }
+
+  // ----------------------------------------------------------
+  // Country code supplied separately
+  // ----------------------------------------------------------
+
+  if (
+    cleanedCountryCode &&
+    digits.startsWith(
+      cleanedCountryCode
+    )
+  ) {
+    return `+${digits}`;
+  }
+
+  // ----------------------------------------------------------
+  // Fallback
+  // ----------------------------------------------------------
+
+  return `+${digits}`;
 };
 
-/**
- * Converts the database phone representation into E.164
- * format required by AWS SNS.
- *
- * DATABASE:
- *
- * countryCode: "+91"
- * phone: "918008363456"
- *
- * SNS:
- *
- * "+918008363456"
- *
- * USA:
- *
- * countryCode: "+1"
- * phone: "14155551234"
- *
- * SNS:
- *
- * "+14155551234"
- */
+
+// ============================================================
+// CONVERT PHONE TO E.164 FOR AWS SNS
+// ============================================================
+
 const toE164 = (
   rawPhone,
   countryCode = "+91"
 ) => {
-  if (!rawPhone) {
-    return "";
-  }
-
-  const normalizedCountryCode =
-    normalizeCountryCode(countryCode);
-
-  const countryDigits =
-    normalizedCountryCode.replace(/\D/g, "");
-
-  let phoneDigits =
-    String(rawPhone).replace(/\D/g, "");
-
-  if (!phoneDigits) {
-    return "";
-  }
-
-  /**
-   * Remove local trunk prefix.
-   */
-  if (
-    phoneDigits.startsWith("0") &&
-    !phoneDigits.startsWith(countryDigits)
-  ) {
-    phoneDigits = phoneDigits.replace(/^0+/, "");
-  }
-
-  /**
-   * Already contains country code.
-   */
-  if (phoneDigits.startsWith(countryDigits)) {
-    return `+${phoneDigits}`;
-  }
-
-  /**
-   * Local number.
-   */
-  return `+${countryDigits}${phoneDigits}`;
+  return normalizePhone(
+    rawPhone,
+    countryCode
+  );
 };
 
-/**
- * Generates phone OTP.
- *
- * The test-number lookup uses E.164 format so it works
- * consistently regardless of how the phone number arrived.
- */
-const generatePhoneOtp = (
-  normalizedPhone,
+
+// ============================================================
+// FIND USER BY PHONE
+//
+// Supports both:
+//
+// 1. phone: "+917795330128"
+//
+// 2. countryCode: "+91"
+//    phone: "7795330128"
+//
+// This is the main fix for the "No account found" problem.
+// ============================================================
+
+const findUserByPhone = async (
+  phone,
   countryCode = "+91"
 ) => {
-  let otp = otpGenerator.generate(6, {
-    digits: true,
-    lowerCaseAlphabets: false,
-    upperCaseAlphabets: false,
-    specialChars: false,
-  });
+  if (!phone) {
+    return null;
+  }
 
-  const e164 =
-    toE164(
-      normalizedPhone,
+  const variants =
+    getPhoneVariants(
+      phone,
       countryCode
     );
 
+  if (!variants.length) {
+    return null;
+  }
+
+  console.log(
+    "[PHONE LOOKUP] Incoming:",
+    phone
+  );
+
+  console.log(
+    "[PHONE LOOKUP] Variants:",
+    variants
+  );
+
+  // ----------------------------------------------------------
+  // First check phone directly.
+  //
+  // Supports:
+  // phone: "+917795330128"
+  // phone: "917795330128"
+  // phone: "7795330128"
+  // ----------------------------------------------------------
+
+  let user =
+    await User.findOne({
+      phone: {
+        $in: variants,
+      },
+    });
+
+  if (user) {
+    console.log(
+      "[PHONE LOOKUP] User found using phone:",
+      user._id
+    );
+
+    return user;
+  }
+
+  // ----------------------------------------------------------
+  // Second check countryCode + local phone.
+  //
+  // Supports:
+  //
+  // countryCode: "+91"
+  // phone: "7795330128"
+  // ----------------------------------------------------------
+
+  const localNumber =
+    variants.find(
+      (value) =>
+        /^\d{10}$/.test(value)
+    );
+
+  if (localNumber) {
+    const normalizedCountryCode =
+      String(
+        countryCode || "+91"
+      ).trim();
+
+    user =
+      await User.findOne({
+        countryCode:
+          normalizedCountryCode,
+
+        phone:
+          localNumber,
+      });
+
+    if (user) {
+      console.log(
+        "[PHONE LOOKUP] User found using countryCode + phone:",
+        user._id
+      );
+
+      return user;
+    }
+  }
+
+  // ----------------------------------------------------------
+  // Third fallback:
+  //
+  // Search local number independently.
+  //
+  // This helps if an old account has:
+  //
+  // countryCode: "+91"
+  // phone: "7795330128"
+  //
+  // but countryCode has a slightly different stored format.
+  // ----------------------------------------------------------
+
+  if (localNumber) {
+    user =
+      await User.findOne({
+        phone:
+          localNumber,
+      });
+
+    if (user) {
+      console.log(
+        "[PHONE LOOKUP] User found using local phone:",
+        user._id
+      );
+
+      return user;
+    }
+  }
+
+  console.log(
+    "[PHONE LOOKUP] No user found"
+  );
+
+  return null;
+};
+
+
+// ============================================================
+// GENERATE PHONE OTP
+// ============================================================
+
+const generatePhoneOtp = (
+  normalizedPhone
+) => {
+  let otp =
+    otpGenerator.generate(
+      6,
+      {
+        digits: true,
+        lowerCaseAlphabets: false,
+        upperCaseAlphabets: false,
+        specialChars: false,
+      }
+    );
+
+  const e164 =
+    toE164(normalizedPhone);
+
   const isTest =
-    Boolean(TEST_PHONE_NUMBERS[e164]);
+    Boolean(
+      TEST_PHONE_NUMBERS[e164]
+    );
 
   if (isTest) {
     otp =
@@ -251,7 +491,7 @@ const generatePhoneOtp = (
 
     console.log(
       "[TEST MODE] Using fixed OTP for:",
-      e164
+      normalizedPhone
     );
   }
 
@@ -261,41 +501,23 @@ const generatePhoneOtp = (
   };
 };
 
-/**
- * Sends OTP through AWS SNS unless this is a test number.
- *
- * normalizedPhone is the DATABASE representation.
- * Before SNS, it is converted to E.164.
- */
+
+// ============================================================
+// SEND PHONE OTP
+// ============================================================
+
 const sendPhoneOtp = async (
   normalizedPhone,
   otp,
-  isTest,
-  countryCode = "+91"
+  isTest
 ) => {
   console.log(
     "========== PHONE OTP SEND =========="
   );
 
-  const e164Phone =
-    toE164(
-      normalizedPhone,
-      countryCode
-    );
-
   console.log(
-    "Country Code:",
-    countryCode
-  );
-
-  console.log(
-    "Stored Phone:",
+    "Phone:",
     normalizedPhone
-  );
-
-  console.log(
-    "SMS Phone:",
-    e164Phone
   );
 
   console.log(
@@ -311,7 +533,7 @@ const sendPhoneOtp = async (
   if (isTest) {
     console.log(
       "[TEST MODE] SNS skipped for:",
-      e164Phone
+      normalizedPhone
     );
 
     console.log(
@@ -329,19 +551,19 @@ const sendPhoneOtp = async (
   try {
     const sent =
       await publishOtpIN(
-        e164Phone,
+        normalizedPhone,
         otp
       );
 
     if (sent) {
       console.log(
         "[SMS SEND SUCCESS] SNS accepted OTP for:",
-        e164Phone
+        normalizedPhone
       );
     } else {
       console.log(
         "[SMS SEND FAILED] SNS did not send OTP for:",
-        e164Phone
+        normalizedPhone
       );
     }
 
@@ -363,6 +585,7 @@ const sendPhoneOtp = async (
     return false;
   }
 };
+
 
 // ============================================================
 // REGISTER
@@ -418,15 +641,10 @@ export const register = async (
     const normalizedEmail =
       normalizeEmail(email);
 
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode
-      );
-
     const normalizedPhone =
       normalizePhone(
         phone,
-        normalizedCountryCode
+        countryCode || "+91"
       );
 
     if (!normalizedEmail) {
@@ -448,8 +666,7 @@ export const register = async (
     }
 
     // ----------------------------------------------------------
-    // CHECK 1:
-    // Does verified user already exist with this email?
+    // CHECK 1: Existing email
     // ----------------------------------------------------------
 
     const existingUserByEmail =
@@ -473,29 +690,21 @@ export const register = async (
     }
 
     // ----------------------------------------------------------
-    // CHECK 2:
-    // Does verified user already exist with this
-    // country code + phone?
+    // CHECK 2: Existing phone
+    //
+    // Now accepts every supported phone format.
     // ----------------------------------------------------------
 
     const existingUserByPhone =
-      await User.findOne({
-        countryCode:
-          normalizedCountryCode,
-
-        phone:
-          normalizedPhone,
-      });
+      await findUserByPhone(
+        phone,
+        countryCode || "+91"
+      );
 
     if (existingUserByPhone) {
       console.log(
         "[REGISTER] Duplicate phone:",
-        {
-          countryCode:
-            normalizedCountryCode,
-          phone:
-            normalizedPhone,
-        }
+        normalizedPhone
       );
 
       return next(
@@ -528,7 +737,7 @@ export const register = async (
         normalizedEmail,
 
       countryCode:
-        normalizedCountryCode,
+        countryCode || "+91",
     };
 
     // ----------------------------------------------------------
@@ -555,9 +764,6 @@ export const register = async (
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -577,18 +783,12 @@ export const register = async (
       isTest,
     } =
       generatePhoneOtp(
-        normalizedPhone,
-        normalizedCountryCode
+        normalizedPhone
       );
 
     console.log(
       "[REGISTER] OTP generated for:",
-      {
-        countryCode:
-          normalizedCountryCode,
-        phone:
-          normalizedPhone,
-      }
+      normalizedPhone
     );
 
     // ----------------------------------------------------------
@@ -596,9 +796,6 @@ export const register = async (
     // ----------------------------------------------------------
 
     await Otp.create({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -620,8 +817,7 @@ export const register = async (
       await sendPhoneOtp(
         normalizedPhone,
         otpPhone,
-        isTest,
-        normalizedCountryCode
+        isTest
       );
 
     if (!sent) {
@@ -645,14 +841,12 @@ export const register = async (
           "OTP sent successfully",
       }
     );
-
   } catch (err) {
     console.error(
       "[REGISTER ERROR]",
       err
     );
 
-    // MongoDB duplicate key protection
     if (err?.code === 11000) {
       return next(
         new CustomError(
@@ -671,6 +865,7 @@ export const register = async (
     );
   }
 };
+
 
 // ============================================================
 // VERIFY EMAIL OTP REGISTRATION
@@ -700,10 +895,6 @@ export const verifyOtpController = async (
     const normalizedEmail =
       normalizeEmail(email);
 
-    // ----------------------------------------------------------
-    // Verify email OTP
-    // ----------------------------------------------------------
-
     const isValid =
       await verifyOtp(
         normalizedEmail,
@@ -718,10 +909,6 @@ export const verifyOtpController = async (
         )
       );
     }
-
-    // ----------------------------------------------------------
-    // Get pending registration
-    // ----------------------------------------------------------
 
     const getUserData =
       await notVerfied.findOne({
@@ -744,10 +931,6 @@ export const verifyOtpController = async (
     userData.email =
       normalizedEmail;
 
-    // ----------------------------------------------------------
-    // CHECK AGAIN BEFORE USER CREATION
-    // ----------------------------------------------------------
-
     const existingUser =
       await User.findOne({
         email:
@@ -768,27 +951,15 @@ export const verifyOtpController = async (
       );
     }
 
-    // ----------------------------------------------------------
-    // Create user
-    // ----------------------------------------------------------
-
     const user =
       await User.create(
         userData
       );
 
-    // ----------------------------------------------------------
-    // Delete temporary registration
-    // ----------------------------------------------------------
-
     await notVerfied.findOneAndDelete({
       email:
         normalizedEmail,
     });
-
-    // ----------------------------------------------------------
-    // JWT
-    // ----------------------------------------------------------
 
     const payload = {
       _id:
@@ -805,10 +976,6 @@ export const verifyOtpController = async (
       JwtService.sign(
         payload
       );
-
-    // ----------------------------------------------------------
-    // Admin notification
-    // ----------------------------------------------------------
 
     const notification =
       await Notification.create({
@@ -842,7 +1009,6 @@ export const verifyOtpController = async (
         token,
       }
     );
-
   } catch (err) {
     console.error(
       "[VERIFY EMAIL OTP ERROR]",
@@ -867,6 +1033,7 @@ export const verifyOtpController = async (
     );
   }
 };
+
 
 // ============================================================
 // VERIFY PHONE OTP REGISTRATION
@@ -903,29 +1070,21 @@ export const verifyPhoneOtpController = async (
   }
 
   try {
-    // ----------------------------------------------------------
-    // Normalize country code + phone
-    // ----------------------------------------------------------
-
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode
-      );
-
     const normalizedPhone =
       normalizePhone(
         phone,
-        normalizedCountryCode
+        countryCode || "+91"
       );
 
     // ----------------------------------------------------------
-    // Verify OTP
+    // SIGNUP OTP verification
     // ----------------------------------------------------------
 
     const isValid =
       await verifyPhoneOtp(
         normalizedPhone,
-        otp.trim()
+        otp.trim(),
+        "SIGNUP"
       );
 
     if (!isValid) {
@@ -947,9 +1106,6 @@ export const verifyPhoneOtpController = async (
 
     const getUserData =
       await notVerfied.findOne({
-        countryCode:
-          normalizedCountryCode,
-
         phone:
           normalizedPhone,
       });
@@ -967,7 +1123,7 @@ export const verifyPhoneOtpController = async (
       getUserData.toObject();
 
     // ----------------------------------------------------------
-    // Normalize email from pending data
+    // Normalize email
     // ----------------------------------------------------------
 
     const normalizedEmail =
@@ -981,11 +1137,8 @@ export const verifyPhoneOtpController = async (
     userData.phone =
       normalizedPhone;
 
-    userData.countryCode =
-      normalizedCountryCode;
-
     // ----------------------------------------------------------
-    // CHECK EMAIL AGAIN
+    // CHECK EMAIL
     // ----------------------------------------------------------
 
     const existingUserByEmail =
@@ -996,9 +1149,6 @@ export const verifyPhoneOtpController = async (
 
     if (existingUserByEmail) {
       await notVerfied.findOneAndDelete({
-        countryCode:
-          normalizedCountryCode,
-
         phone:
           normalizedPhone,
       });
@@ -1012,23 +1162,17 @@ export const verifyPhoneOtpController = async (
     }
 
     // ----------------------------------------------------------
-    // CHECK PHONE AGAIN
+    // CHECK PHONE
     // ----------------------------------------------------------
 
     const existingUserByPhone =
-      await User.findOne({
-        countryCode:
-          normalizedCountryCode,
-
-        phone:
-          normalizedPhone,
-      });
+      await findUserByPhone(
+        normalizedPhone,
+        userData.countryCode || "+91"
+      );
 
     if (existingUserByPhone) {
       await notVerfied.findOneAndDelete({
-        countryCode:
-          normalizedCountryCode,
-
         phone:
           normalizedPhone,
       });
@@ -1042,7 +1186,7 @@ export const verifyPhoneOtpController = async (
     }
 
     // ----------------------------------------------------------
-    // Create actual User
+    // Create user
     // ----------------------------------------------------------
 
     const user =
@@ -1055,9 +1199,6 @@ export const verifyPhoneOtpController = async (
     // ----------------------------------------------------------
 
     await notVerfied.findOneAndDelete({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
     });
@@ -1075,9 +1216,6 @@ export const verifyPhoneOtpController = async (
 
       phone:
         user.phone,
-
-      countryCode:
-        user.countryCode,
 
       email:
         user.email,
@@ -1129,14 +1267,12 @@ export const verifyPhoneOtpController = async (
         token,
       }
     );
-
   } catch (err) {
     console.error(
       "[VERIFY SIGNUP PHONE OTP ERROR]",
       err
     );
 
-    // Database-level duplicate protection
     if (err?.code === 11000) {
       return next(
         new CustomError(
@@ -1155,6 +1291,7 @@ export const verifyPhoneOtpController = async (
     );
   }
 };
+
 
 // ============================================================
 // RESEND REGISTRATION OTP
@@ -1181,33 +1318,17 @@ export const resendOtpForRegistration = async (
       );
     }
 
-    // ----------------------------------------------------------
-    // Normalize country code + phone
-    // ----------------------------------------------------------
-
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode
-      );
-
     const normalizedPhone =
       normalizePhone(
         phone,
-        normalizedCountryCode
+        countryCode || "+91"
       );
 
-    // ----------------------------------------------------------
-    // Check whether verified user already exists
-    // ----------------------------------------------------------
-
     const existingUser =
-      await User.findOne({
-        countryCode:
-          normalizedCountryCode,
-
-        phone:
-          normalizedPhone,
-      });
+      await findUserByPhone(
+        phone,
+        countryCode || "+91"
+      );
 
     if (existingUser) {
       return next(
@@ -1219,13 +1340,10 @@ export const resendOtpForRegistration = async (
     }
 
     // ----------------------------------------------------------
-    // Delete previous signup OTPs
+    // Delete old signup OTPs
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -1236,27 +1354,15 @@ export const resendOtpForRegistration = async (
         "SIGNUP",
     });
 
-    // ----------------------------------------------------------
-    // Generate new OTP
-    // ----------------------------------------------------------
-
     const {
       otp: OTP,
       isTest,
     } =
       generatePhoneOtp(
-        normalizedPhone,
-        normalizedCountryCode
+        normalizedPhone
       );
 
-    // ----------------------------------------------------------
-    // Store OTP
-    // ----------------------------------------------------------
-
     await Otp.create({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -1270,16 +1376,11 @@ export const resendOtpForRegistration = async (
         OTP,
     });
 
-    // ----------------------------------------------------------
-    // Send OTP
-    // ----------------------------------------------------------
-
     const sent =
       await sendPhoneOtp(
         normalizedPhone,
         OTP,
-        isTest,
-        normalizedCountryCode
+        isTest
       );
 
     if (!sent) {
@@ -1299,7 +1400,6 @@ export const resendOtpForRegistration = async (
           "OTP sent successfully",
       }
     );
-
   } catch (error) {
     console.error(
       "[RESEND REGISTRATION OTP ERROR]",
@@ -1315,6 +1415,7 @@ export const resendOtpForRegistration = async (
     );
   }
 };
+
 
 // ============================================================
 // EMAIL LOGIN
@@ -1370,7 +1471,6 @@ export const userLogin = async (
       );
     }
 
-    // Generate email OTP
     const otp =
       generateOtp();
 
@@ -1392,7 +1492,6 @@ export const userLogin = async (
           "OTP sent successfully",
       }
     );
-
   } catch (err) {
     console.error(
       "[EMAIL LOGIN ERROR]",
@@ -1408,6 +1507,7 @@ export const userLogin = async (
     );
   }
 };
+
 
 // ============================================================
 // VERIFY EMAIL LOGIN OTP
@@ -1505,7 +1605,6 @@ export const verifyuserLogin = async (
         token,
       }
     );
-
   } catch (err) {
     console.error(
       "[VERIFY EMAIL LOGIN ERROR]",
@@ -1522,9 +1621,18 @@ export const verifyuserLogin = async (
   }
 };
 
+
 // ============================================================
 // PHONE LOGIN
 // POST /loginWithPhone
+//
+// ACCEPTS:
+//
+// 7795330128
+// +917795330128
+// 917795330128
+// +91 7795330128
+// 07795330128
 // ============================================================
 
 export const loginWithPhone = async (
@@ -1538,6 +1646,14 @@ export const loginWithPhone = async (
       countryCode,
     } = req.body;
 
+    console.log(
+      "[PHONE LOGIN] Request received:",
+      {
+        phone,
+        countryCode,
+      }
+    );
+
     if (!phone) {
       return next(
         new CustomError(
@@ -1548,37 +1664,28 @@ export const loginWithPhone = async (
     }
 
     // ----------------------------------------------------------
-    // Normalize country code + phone
-    // ----------------------------------------------------------
-
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode
-      );
-
-    const normalizedPhone =
-      normalizePhone(
-        phone,
-        normalizedCountryCode
-      );
-
-    // ----------------------------------------------------------
-    // Find active user
+    // Find account using ALL supported formats
     // ----------------------------------------------------------
 
     const phoneExist =
-      await User.findOne({
-        countryCode:
-          normalizedCountryCode,
-
-        phone:
-          normalizedPhone,
-
-        status:
-          "ACTIVE",
-      });
+      await findUserByPhone(
+        phone,
+        countryCode || "+91"
+      );
 
     if (!phoneExist) {
+      console.log(
+        "[PHONE LOGIN] No account found."
+      );
+
+      console.log(
+        "[PHONE LOGIN] Accepted variants:",
+        getPhoneVariants(
+          phone,
+          countryCode || "+91"
+        )
+      );
+
       return next(
         new CustomError(
           "No account found",
@@ -1586,6 +1693,11 @@ export const loginWithPhone = async (
         )
       );
     }
+
+    console.log(
+      "[PHONE LOGIN] User found:",
+      phoneExist._id
+    );
 
     if (
       phoneExist.status ===
@@ -1600,7 +1712,22 @@ export const loginWithPhone = async (
     }
 
     // ----------------------------------------------------------
-    // Generate new OTP
+    // Normalize only for OTP/SMS
+    // ----------------------------------------------------------
+
+    const normalizedPhone =
+      normalizePhone(
+        phone,
+        countryCode || "+91"
+      );
+
+    console.log(
+      "[PHONE LOGIN] Normalized phone:",
+      normalizedPhone
+    );
+
+    // ----------------------------------------------------------
+    // Generate LOGIN OTP
     // ----------------------------------------------------------
 
     const {
@@ -1608,18 +1735,14 @@ export const loginWithPhone = async (
       isTest,
     } =
       generatePhoneOtp(
-        normalizedPhone,
-        normalizedCountryCode
+        normalizedPhone
       );
 
     // ----------------------------------------------------------
-    // Remove previous LOGIN OTPs
+    // Delete previous LOGIN OTPs
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -1631,13 +1754,10 @@ export const loginWithPhone = async (
     });
 
     // ----------------------------------------------------------
-    // Store OTP
+    // Store new LOGIN OTP
     // ----------------------------------------------------------
 
     await Otp.create({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -1659,8 +1779,7 @@ export const loginWithPhone = async (
       await sendPhoneOtp(
         normalizedPhone,
         OTP,
-        isTest,
-        normalizedCountryCode
+        isTest
       );
 
     if (!sent) {
@@ -1680,7 +1799,6 @@ export const loginWithPhone = async (
           "OTP sent successfully",
       }
     );
-
   } catch (error) {
     console.error(
       "[PHONE LOGIN ERROR]",
@@ -1696,6 +1814,7 @@ export const loginWithPhone = async (
     );
   }
 };
+
 
 // ============================================================
 // VERIFY PHONE LOGIN OTP
@@ -1724,35 +1843,14 @@ export const verifyLoginWithPhone = async (
     }
 
     // ----------------------------------------------------------
-    // Normalize country code + phone
-    // ----------------------------------------------------------
-
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode
-      );
-
-    const normalizedPhone =
-      normalizePhone(
-        phone,
-        normalizedCountryCode
-      );
-
-    // ----------------------------------------------------------
-    // Find active user
+    // Find user using all supported phone formats
     // ----------------------------------------------------------
 
     const user =
-      await User.findOne({
-        status:
-          "ACTIVE",
-
-        countryCode:
-          normalizedCountryCode,
-
-        phone:
-          normalizedPhone,
-      });
+      await findUserByPhone(
+        phone,
+        countryCode || "+91"
+      );
 
     if (!user) {
       return next(
@@ -1763,15 +1861,34 @@ export const verifyLoginWithPhone = async (
       );
     }
 
+    if (
+      user.status ===
+      "INACTIVE"
+    ) {
+      return next(
+        new CustomError(
+          "Account has been deleted. Please contact support.",
+          403
+        )
+      );
+    }
+
     // ----------------------------------------------------------
-    // Check OTP
+    // Normalize to the exact value used by OTP storage
+    // ----------------------------------------------------------
+
+    const normalizedPhone =
+      normalizePhone(
+        phone,
+        countryCode || "+91"
+      );
+
+    // ----------------------------------------------------------
+    // Check LOGIN OTP exists
     // ----------------------------------------------------------
 
     const otpHolder =
       await Otp.find({
-        countryCode:
-          normalizedCountryCode,
-
         phone:
           normalizedPhone,
 
@@ -1794,21 +1911,19 @@ export const verifyLoginWithPhone = async (
     }
 
     // ----------------------------------------------------------
-    // Verify OTP
-    //
-    // The existing verifyPhoneOtp service is used here
-    // so the current OTP behavior remains intact.
+    // Verify LOGIN OTP
     // ----------------------------------------------------------
 
     const isValid =
       await verifyPhoneOtp(
         normalizedPhone,
-        otp.trim()
+        otp.trim(),
+        "LOGIN"
       );
 
     if (!isValid) {
       console.log(
-        "OTP verification failed for phone:",
+        "[PHONE LOGIN OTP] Verification failed:",
         normalizedPhone
       );
 
@@ -1821,7 +1936,7 @@ export const verifyLoginWithPhone = async (
     }
 
     // ----------------------------------------------------------
-    // JWT
+    // Create JWT
     // ----------------------------------------------------------
 
     const token =
@@ -1832,21 +1947,15 @@ export const verifyLoginWithPhone = async (
         phone:
           user.phone,
 
-        countryCode:
-          user.countryCode,
-
         email:
           user.email,
       });
 
     // ----------------------------------------------------------
-    // Delete remaining LOGIN OTPs
+    // Cleanup LOGIN OTPs
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -1869,7 +1978,6 @@ export const verifyLoginWithPhone = async (
           "Login successful",
       }
     );
-
   } catch (error) {
     console.error(
       "[VERIFY PHONE LOGIN ERROR]",
@@ -1885,6 +1993,7 @@ export const verifyLoginWithPhone = async (
     );
   }
 };
+
 
 // ============================================================
 // RESEND PHONE LOGIN OTP
@@ -1911,36 +2020,21 @@ export const resendOtpForLogin = async (
       );
     }
 
-    // ----------------------------------------------------------
-    // Normalize country code + phone
-    // ----------------------------------------------------------
-
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode
-      );
-
     const normalizedPhone =
       normalizePhone(
         phone,
-        normalizedCountryCode
+        countryCode || "+91"
       );
 
     // ----------------------------------------------------------
-    // Find active user
+    // Find account using all supported formats
     // ----------------------------------------------------------
 
     const phoneExist =
-      await User.findOne({
-        countryCode:
-          normalizedCountryCode,
-
-        phone:
-          normalizedPhone,
-
-        status:
-          "ACTIVE",
-      });
+      await findUserByPhone(
+        phone,
+        countryCode || "+91"
+      );
 
     if (!phoneExist) {
       return next(
@@ -1951,14 +2045,23 @@ export const resendOtpForLogin = async (
       );
     }
 
+    if (
+      phoneExist.status ===
+      "INACTIVE"
+    ) {
+      return next(
+        new CustomError(
+          "Account has been deleted. Please contact support.",
+          403
+        )
+      );
+    }
+
     // ----------------------------------------------------------
     // Delete old LOGIN OTP
     // ----------------------------------------------------------
 
     await Otp.deleteMany({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -1978,18 +2081,14 @@ export const resendOtpForLogin = async (
       isTest,
     } =
       generatePhoneOtp(
-        normalizedPhone,
-        normalizedCountryCode
+        normalizedPhone
       );
 
     // ----------------------------------------------------------
-    // Store OTP
+    // Store new OTP
     // ----------------------------------------------------------
 
     await Otp.create({
-      countryCode:
-        normalizedCountryCode,
-
       phone:
         normalizedPhone,
 
@@ -2011,8 +2110,7 @@ export const resendOtpForLogin = async (
       await sendPhoneOtp(
         normalizedPhone,
         OTP,
-        isTest,
-        normalizedCountryCode
+        isTest
       );
 
     if (!sent) {
@@ -2032,7 +2130,6 @@ export const resendOtpForLogin = async (
           "OTP sent successfully",
       }
     );
-
   } catch (error) {
     console.error(
       "[RESEND PHONE LOGIN OTP ERROR]",
@@ -2049,94 +2146,96 @@ export const resendOtpForLogin = async (
   }
 };
 
+
 // ============================================================
 // RESEND EMAIL LOGIN OTP
 // POST /resendOtpForLoginWithEmail
 // ============================================================
 
-export const resendOtpForLoginWithEmail = async (
-  req,
-  res,
-  next
-) => {
-  const {
-    email,
-  } = req.body;
+export const resendOtpForLoginWithEmail =
+  async (
+    req,
+    res,
+    next
+  ) => {
+    const {
+      email,
+    } = req.body;
 
-  try {
-    const normalizedEmail =
-      normalizeEmail(email);
+    try {
+      const normalizedEmail =
+        normalizeEmail(email);
 
-    if (!normalizedEmail) {
-      return next(
-        new CustomError(
-          "Email is required",
-          400
-        )
-      );
-    }
-
-    const isExist =
-      await User.findOne({
-        email:
-          normalizedEmail,
-      });
-
-    if (!isExist) {
-      return next(
-        new CustomError(
-          "User not found",
-          404
-        )
-      );
-    }
-
-    if (
-      isExist.status ===
-      "INACTIVE"
-    ) {
-      return next(
-        new CustomError(
-          "Account has been deleted. Please contact support.",
-          403
-        )
-      );
-    }
-
-    const otp =
-      generateOtp();
-
-    await storeOtp(
-      normalizedEmail,
-      otp
-    );
-
-    await sendOtpEmail(
-      normalizedEmail,
-      otp
-    );
-
-    return sendResponse(
-      res,
-      200,
-      {
-        message:
-          "OTP sent successfully",
+      if (!normalizedEmail) {
+        return next(
+          new CustomError(
+            "Email is required",
+            400
+          )
+        );
       }
-    );
 
-  } catch (err) {
-    console.error(
-      "[RESEND EMAIL LOGIN OTP ERROR]",
-      err
-    );
+      const isExist =
+        await User.findOne({
+          email:
+            normalizedEmail,
+        });
 
-    return next(
-      new CustomError(
-        err?.message ||
-          "Unable to resend OTP",
-        500
-      )
-    );
-  }
-};
+      if (!isExist) {
+        return next(
+          new CustomError(
+            "User not found",
+            404
+          )
+        );
+      }
+
+      if (
+        isExist.status ===
+        "INACTIVE"
+      ) {
+        return next(
+          new CustomError(
+            "Account has been deleted. Please contact support.",
+            403
+          )
+        );
+      }
+
+      const otp =
+        generateOtp();
+
+      await storeOtp(
+        normalizedEmail,
+        otp
+      );
+
+      await sendOtpEmail(
+        normalizedEmail,
+        otp
+      );
+
+      return sendResponse(
+        res,
+        200,
+        {
+          message:
+            "OTP sent successfully",
+        }
+      );
+    } catch (err) {
+      console.error(
+        "[RESEND EMAIL LOGIN OTP ERROR]",
+        err
+      );
+
+      return next(
+        new CustomError(
+          err?.message ||
+            "Unable to resend OTP",
+          500
+        )
+      );
+    }
+  };
+

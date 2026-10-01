@@ -1,62 +1,67 @@
 import crypto from "crypto";
-import nodemailer from "nodemailer";
 
 import Otp from "../models/commonModel/otpModel.js";
-import { sendEmail } from "./sendMail.js";
+
+import {sendEmail} from "./sendMail.js";
+
 
 // ============================================================
-// GENERATE OTP
+// OTP CONFIGURATION
+// ============================================================
+
+const OTP_EXPIRATION_MINUTES = 10;
+
+const OTP_EXPIRATION_MS =
+  OTP_EXPIRATION_MINUTES * 60 * 1000;
+
+
+// ============================================================
+// GENERATE EMAIL OTP
 // ============================================================
 
 export const generateOtp = () => {
   return crypto.randomInt(100000, 1000000).toString();
 };
 
+
 // ============================================================
 // STORE EMAIL OTP
 // ============================================================
 
 export const storeOtp = async (email, otp) => {
-  const normalizedEmail =
-    typeof email === "string"
-      ? email.trim().toLowerCase()
-      : "";
-
-  if (!normalizedEmail || !otp) {
-    return;
-  }
-
-  const otpExpiration = new Date();
-  otpExpiration.setMinutes(
-    otpExpiration.getMinutes() + 10
+  const otpExpiration = new Date(
+    Date.now() + OTP_EXPIRATION_MS
   );
 
   await Otp.findOneAndUpdate(
     {
-      email: normalizedEmail,
+      email,
     },
     {
       $set: {
-        email: normalizedEmail,
-        otp: String(otp),
+        otp,
         expiresAt: otpExpiration,
+        type: "USER",
+        purpose: "LOGIN",
+        createdAt: new Date(),
       },
     },
     {
       upsert: true,
       new: true,
-      setDefaultsOnInsert: true,
     }
   );
 };
 
+
 // ============================================================
-// SEND OTP VIA EMAIL
+// SEND OTP EMAIL
 // ============================================================
 
 export const sendOtpEmail = async (email, otp) => {
   const html = `
     <div style="font-family: 'Roboto', sans-serif; width: 100%;">
+
       <div
         style="
           background: #5AB2FF;
@@ -107,7 +112,9 @@ export const sendOtpEmail = async (email, otp) => {
       </div>
 
       <p>Regards,</p>
+
       <p>Pavithra Jewels</p>
+
     </div>
   `;
 
@@ -120,38 +127,26 @@ export const sendOtpEmail = async (email, otp) => {
   });
 };
 
+
 // ============================================================
 // VERIFY EMAIL OTP
 // ============================================================
 
 export const verifyOtp = async (email, otp) => {
-  const normalizedEmail =
-    typeof email === "string"
-      ? email.trim().toLowerCase()
-      : "";
-
-  const normalizedOtp =
-    typeof otp === "string"
-      ? otp.trim()
-      : String(otp || "").trim();
-
-  if (!normalizedEmail || !normalizedOtp) {
-    return false;
-  }
-
   const record = await Otp.findOne({
-    email: normalizedEmail,
-    otp: normalizedOtp,
+    email,
+    otp,
   });
 
   if (!record) {
     return false;
   }
 
-  // Email OTP validity is 10 minutes.
+  // Explicit 10-minute expiration check.
   if (
     record.expiresAt &&
-    new Date() > new Date(record.expiresAt)
+    Date.now() >
+      new Date(record.expiresAt).getTime()
   ) {
     await Otp.deleteOne({
       _id: record._id,
@@ -160,6 +155,7 @@ export const verifyOtp = async (email, otp) => {
     return false;
   }
 
+  // OTP can only be used once.
   await Otp.deleteOne({
     _id: record._id,
   });
@@ -167,84 +163,88 @@ export const verifyOtp = async (email, otp) => {
   return true;
 };
 
+
 // ============================================================
 // VERIFY PHONE OTP
-// ============================================================
 //
-// `phone` should already contain the country digits.
+// purpose:
+//   SIGNUP -> registration OTP
+//   LOGIN  -> phone login OTP
 //
-// Example:
-//
-// countryCode = "+91"
-// phone       = "918008363456"
-//
-// or:
-//
-// countryCode = "+1"
-// phone       = "14155551234"
-//
-// The OTP itself is stored against the complete normalized
-// phone number, so we do not add the country code again here.
+// This keeps signup and login OTPs separate.
 // ============================================================
 
-export const verifyPhoneOtp = async (phone, otp) => {
-  const normalizedPhone =
-    typeof phone === "string"
-      ? phone.replace(/\D/g, "")
-      : String(phone || "").replace(/\D/g, "");
+export const verifyPhoneOtp = async (
+  phone,
+  otp,
+  purpose
+) => {
+  console.log(
+    "[VERIFY PHONE OTP]",
+    {
+      phone,
+      otp,
+      purpose,
+    }
+  );
 
-  const normalizedOtp =
-    typeof otp === "string"
-      ? otp.trim()
-      : String(otp || "").trim();
-
-  if (!normalizedPhone || !normalizedOtp) {
+  if (!phone || !otp || !purpose) {
     return false;
   }
 
-  console.log(
-    "[PHONE OTP] Verifying:",
-    normalizedPhone,
-    normalizedOtp
-  );
+  // ----------------------------------------------------------
+  // Find exact OTP record
+  // ----------------------------------------------------------
 
   const record = await Otp.findOne({
-    phone: normalizedPhone,
-    otp: normalizedOtp,
+    phone,
+    otp,
+    type: "USER",
+    purpose,
   });
 
   if (!record) {
     console.log(
-      "[PHONE OTP] OTP record not found"
+      "[VERIFY PHONE OTP] OTP record not found"
     );
 
     return false;
   }
 
-  // Phone OTP validity is 5 minutes.
+  // ----------------------------------------------------------
+  // Check 10-minute expiration
+  // ----------------------------------------------------------
+
   const otpExpirationTime =
     new Date(record.createdAt).getTime() +
-    5 * 60 * 1000;
+    OTP_EXPIRATION_MS;
 
-  if (Date.now() > otpExpirationTime) {
+  if (
+    Date.now() >
+    otpExpirationTime
+  ) {
+    console.log(
+      "[VERIFY PHONE OTP] OTP expired"
+    );
+
     await Otp.deleteOne({
       _id: record._id,
     });
 
-    console.log(
-      "[PHONE OTP] OTP expired"
-    );
-
     return false;
   }
 
-  // OTP is valid. Delete only this OTP record.
+  // ----------------------------------------------------------
+  // OTP is valid
+  // Delete it so it cannot be reused.
+  // ----------------------------------------------------------
+
   await Otp.deleteOne({
     _id: record._id,
   });
 
   console.log(
-    "[PHONE OTP] OTP verified successfully"
+    "[VERIFY PHONE OTP] OTP verified successfully"
   );
 
   return true;

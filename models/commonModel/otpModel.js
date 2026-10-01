@@ -36,12 +36,15 @@ const otpSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // OTP automatically expires after 10 minutes.
+    // This matches the frontend OTP countdown.
     createdAt: {
       type: Date,
       default: Date.now,
-      expires: 300,
+      expires: 600,
     },
 
+    // Used by email OTP validation.
     expiresAt: {
       type: Date,
     },
