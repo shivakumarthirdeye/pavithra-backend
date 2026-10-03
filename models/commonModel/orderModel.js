@@ -1,3 +1,4 @@
+// [SERVER] models/commonModel/orderModel.js
 import mongoose, { model, Schema } from "mongoose"
 import getNextSequenceValue from "../../utils/getSequence.js";
 
@@ -83,20 +84,23 @@ const orderSchema = new Schema({
                     {
                         name: {
                             type: String,
-                         enum: [
-  "NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP",
-  "NEW ORDER PLACED", "50% ADVANCE PAID", "PRODUCT READY",
-  "FULL PAYMENT RECEIVED", "OUT FOR DELIVERY", "CANCELLED"
-],
+                            enum: [
+                                "NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP",
+                                "NEW ORDER PLACED", "50% ADVANCE PAID", "PRODUCT READY",
+                                "FULL PAYMENT RECEIVED", "OUT FOR DELIVERY", "CANCELLED"
+                            ],
                             default: "NEW"
                         },
                         date: {
                             type: Date,
-                            default: Date.now()
+                            // CHANGE: was Date.now() (evaluated once when the server started,
+                            // so every status got the server start time). Now evaluated per entry.
+                            default: Date.now
                         }
                     }
                 ],
-                default: [{ name: "NEW", date: Date.now() }]
+                // CHANGE: same fix, a function so the date is the order's creation time
+                default: () => [{ name: "NEW", date: new Date() }]
             },
             adPaymentAmount: {
                 type: Number
@@ -136,7 +140,17 @@ const orderSchema = new Schema({
         },
         status: {
             type: String,
-            enum: ['Ad Paid', 'Fully Paid']
+            // CHANGE: added 'Pending' and 'Failed' (existing values kept)
+            enum: ['Pending', 'Failed', 'Ad Paid', 'Fully Paid'],
+            // CHANGE: a new order is unpaid until the payment gateway confirms it
+            default: 'Pending'
+        },
+        // CHANGE: what the customer chose at checkout. Applied to `status`
+        // only after HDFC reports CHARGED.
+        requestedStatus: {
+            type: String,
+            enum: ['Ad Paid', 'Fully Paid'],
+            default: 'Fully Paid'
         },
         method: {
             type: String,
@@ -244,6 +258,10 @@ orderSchema.index(
     { 'bankTransfer.referenceNumber': 1 },
     { unique: true, partialFilterExpression: { 'bankTransfer.referenceNumber': { $type: 'string' } } }
 );
+
+// CHANGE: plain (non-unique) indexes; the HDFC callbacks look orders up by these ids
+orderSchema.index({ hdfc_order_id: 1 });
+orderSchema.index({ new_hdfc_order_id: 1 });
 
 const Order = mongoose.model('Order', orderSchema)
 export default Order
