@@ -1,4 +1,3 @@
-// [SERVER] controller/userController/order.js
 import axios from "axios";
 import { razorpayInstance } from "../../config/razorpayServices.js";
 import { broadcast } from "../../config/websocket.js";
@@ -15,46 +14,6 @@ import { publisSNSForOrder } from "../../utils/publisSNSForOrder.js";
 import { sendConfirmationEmail } from '../../services/emailService.js';
 import dotenv from "dotenv";
 dotenv.config();
-
-// ---------------------------------------------------------------------------
-// Payment status rules
-//   Pending    -> draft created, HDFC has not confirmed anything yet
-//   Fully Paid -> set ONLY after HDFC reports CHARGED (or "Ad Paid" if the
-//   Ad Paid     customer chose advance payment at checkout)
-//   Failed     -> HDFC reported a terminal failure / user cancelled
-// ---------------------------------------------------------------------------
-
-// Terminal HDFC failure statuses. Add any others your HDFC dashboard shows.
-// Anything not listed (e.g. PENDING, PENDING_VBV) stays "Pending".
-const FAILED_STATUSES = [
-    "AUTHORIZATION_FAILED",
-    "AUTHENTICATION_FAILED",
-    "JUSPAY_DECLINED",
-    "CANCELLED",
-    "AUTO_REFUNDED"
-];
-
-// Only touches orders that are not already confirmed as paid.
-const markPaymentFailed = async (hdfcOrderId) => {
-    await Order.updateOne(
-        { hdfc_order_id: hdfcOrderId, status: "PENDING" },
-        { $set: { "payment.status": "Failed" } }
-    );
-};
-
-const getFailureMessage = (orderStatus) => {
-    switch (orderStatus) {
-        case "PENDING":
-        case "PENDING_VBV":
-            return "Order payment pending";
-        case "AUTHORIZATION_FAILED":
-            return "Order payment authorization failed";
-        case "AUTHENTICATION_FAILED":
-            return "Order payment authentication failed";
-        default:
-            return "Order status: " + orderStatus;
-    }
-};
 
 // common
 export const getPincodeValidation = async (req, res, next) => {
@@ -86,6 +45,8 @@ export const getPincodeValidation = async (req, res, next) => {
             return next(new CustomError("Service not available at this location", 400));
         }
 
+
+                
         return sendResponse(res, 200, { message: serviceabilityResponse.data.message });
         // return sendResponse(res, 200, { message: "Service available (bypassed for local testing)" });
     } catch (error) {
@@ -100,6 +61,7 @@ export const getPincodeValidation = async (req, res, next) => {
 export const paymentStepOne = async (req, res, next) => {
     try {
         const { grandTotal, currency } = req.body;
+
 
         console.log("graaand", typeof grandTotal)
 
@@ -127,6 +89,9 @@ export const paymentStepOne = async (req, res, next) => {
 
 // hdfc
 export const paymentStepOneHdfc = async (req, res, next) => {
+    // console.log('req=============', req.body);
+    // console.log('res=============',res);
+
     const { amount, } = req.body;
 
     // Use provided order_id from frontend (which matches DB)
@@ -136,6 +101,8 @@ export const paymentStepOneHdfc = async (req, res, next) => {
     const paymentHandler = PaymentHandler.getInstance();
     const customerId = req.user._id;
     const user = await User.findById(customerId);
+    // console.log('user================',user);
+
 
     try {
         const orderSessionResp = await paymentHandler.orderSession({
@@ -150,6 +117,8 @@ export const paymentStepOneHdfc = async (req, res, next) => {
             last_name: user.lastName
         });
 
+        // console.log("ordersessionResp", orderSessionResp);
+
         return res.status(200).json({
             success: true,
             paymentUrl: orderSessionResp.payment_links.web,
@@ -162,50 +131,50 @@ export const paymentStepOneHdfc = async (req, res, next) => {
 };
 
 export const saveOrderDraft = async (req, res, next) => {
-    try {
-        const userId = req.user?._id;
-        const orderId = req.body.order_id || `order_${Date.now()}`; // fallback if not sent
-        const { billingAddress, saveBillingAddress, products, panImage, panNumber, shippingAddress, payment } = req.body;
+    // console.log('req$$$$$$$$$$$$$$$$$$$$$$$$', req.body);
 
-        const isMutlipleOrder = Array.isArray(products) && products.length > 1;
-
-        if (saveBillingAddress && billingAddress) {
-            await User.findByIdAndUpdate(
-                userId,
-                {
-                    $push: {
-                        billingAddress,
-                        shippingAddress
-                    },
-                    $set: {
-                        panImage,
-                        panNumber,
-                    }
-                },
-                { new: true }
-            );
-        }
-
-        const draft = await Order.create({
-            ...req.body,
-            hdfc_order_id: orderId,
-            isMutlipleOrder,
-            userId,
-            status: "PENDING",
-            payment: {
-                ...payment,
-                id: orderId,
-                status: "Pending", // never trust the client; the HDFC callback decides
-                requestedStatus: payment?.status === "Ad Paid" ? "Ad Paid" : "Fully Paid",
-                method: payment?.method || "HDFC"
-            }
-        });
-
-        return sendResponse(res, 200, { message: "Order draft saved", draft });
-    } catch (error) {
-        console.error("saveOrderDraft error:", error);
-        return next(new CustomError("Failed to save order draft", 500));
+    const userId = req.user?._id;
+    const orderId = req.body.order_id || `order_${Date.now()}`; // fallback if not sent
+    let isMutlipleOrder = false
+    const { billingAddress, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, payment } = req.body;
+    if (req.body.products.length > 1) {
+        isMutlipleOrder = true
     }
+    if (saveBillingAddress && billingAddress) {
+        await User.findByIdAndUpdate(
+            userId,
+            {
+                $push: {
+                    billingAddress,
+                    shippingAddress
+                },
+                $set: {
+                    panImage,
+                    panNumber,
+
+                }
+            },
+
+            { new: true }
+        );
+    }
+    const draft = await Order.create({
+        ...req.body,
+        hdfc_order_id: orderId,
+        isMutlipleOrder,
+        userId,
+        status: "PENDING",
+        payment: {
+            ...payment,
+            id: orderId,
+            status: payment && payment.status ? payment.status : "Fully Paid",
+            method: payment && payment.method ? payment.method : "HDFC"
+        }
+    });
+
+
+    // console.log('Saved Order:', draft);
+    return sendResponse(res, 200, { message: "Order draft saved", draft });
 };
 
 export const handlePaymentResponse = async (req, res, next) => {
@@ -213,51 +182,51 @@ export const handlePaymentResponse = async (req, res, next) => {
     const paymentHandler = PaymentHandler.getInstance();
     const token = '14345d072e3882059b83268175cc0f44';
 
-    if (!orderId) return next(new CustomError("Order ID not found", 404));
 
+    if (!orderId) return next(new CustomError("Order ID not found", 404));
+    console.log("Expected Signature Key ===>", paymentHandler.getResponseKey());
     try {
+
+        const orderStatusResp = await paymentHandler.orderStatus(orderId);
+        // console.log('orderStatusResp',orderStatusResp);
+
         const isCancelled = req.body?.sdk_status === 'backpressed';
 
-        // 1. Signature check (no DB write here: an unsigned request must not change an order)
         if (!isCancelled && !validateHMAC_SHA256(req.body, paymentHandler.getResponseKey())) {
+            // return res.redirect(`http://localhost:3000/paymentFailed`);
             return res.redirect(`${process.env.WEBSITE_BASE_URL}/paymentFailed`);
         }
 
-        // 2. Ask HDFC for the real status (server to server)
-        const orderStatusResp = await paymentHandler.orderStatus(orderId);
+
         const orderStatus = orderStatusResp.status;
+        // console.log('orderStatusResp==========================', orderStatusResp);
 
-        // 3. Find the order (any status, so duplicate callbacks are safe)
-        const order = await Order.findOne({ hdfc_order_id: orderId });
-        if (!order) return next(new CustomError("Order not found", 404));
+        const pendingOrder = await Order.findOne({ hdfc_order_id: orderId, status: "PENDING" });
+        // console.log('pendingOrder=============',pendingOrder);
 
-        // Already processed: don't run shipment/email/notification twice
-        if (order.status === "CHARGED") {
-            return res.redirect(`${process.env.WEBSITE_BASE_URL}/thankyouPopup?order_id=${orderId}`);
+        if (!pendingOrder) return next(new CustomError("Pending order not found", 404));
+
+        if (!pendingOrder.panImage || !pendingOrder.panNumber) {
+            return next(new CustomError('pan details is required', 400))
         }
 
-        // 4. User cancelled the payment page
-        if (isCancelled && orderStatus !== "CHARGED") {
-            await markPaymentFailed(orderId);
-            return res.redirect(`${process.env.WEBSITE_BASE_URL}/paymentFailed?reason=${encodeURIComponent("Payment cancelled")}`);
-        }
-
-        // 5. SUCCESS
+        // 🚀 Only proceed with Sequel + order update if CHARGED
         if (orderStatus === "CHARGED") {
-            if (!order.panImage || !order.panNumber) {
-                return next(new CustomError('pan details is required', 400));
-            }
+            pendingOrder.status = "CHARGED";
 
-            order.status = "CHARGED";
-            order.payment.status = order.payment.requestedStatus || "Fully Paid";
-            await order.save();
+            await pendingOrder.save();
 
-            const user = await User.findById(order.userId);
+            const user = await User.findById(pendingOrder.userId);
+
             const fullName = `${user.firstName} ${user.lastName}`;
-            await sendConfirmationEmail(order, fullName);
+            await sendConfirmationEmail(pendingOrder, fullName);
+
+
 
             // 📦 Prepare Sequel API data
-            const billing = order.billingAddress;
+            const billing = pendingOrder.billingAddress;
+
+
 
             const sequelApiData = {
                 token,
@@ -275,7 +244,7 @@ export const handlePaymentResponse = async (req, res, next) => {
                 },
                 net_weight: "10",
                 gross_weight: "23",
-                net_value: order?.paidAmount?.toString(),
+                net_value: pendingOrder?.paidAmount?.toString(),
                 codValue: 0,
                 no_of_packages: "1",
             };
@@ -291,6 +260,7 @@ export const handlePaymentResponse = async (req, res, next) => {
                         },
                     }
                 );
+                // console.log('sequelApiResponse', sequelApiResponse);
 
                 if (sequelApiResponse.data.code === 103) {
                     return res.status(400).json({
@@ -305,42 +275,59 @@ export const handlePaymentResponse = async (req, res, next) => {
                 return next(new CustomError("Sequel API shipment creation failed", 500));
             }
 
-            // ✅ Notification
-            const payload = orderStatusResp?.metadata?.payment_page_sdk_payload;
-            const firstName = payload?.firstName;
-            const lastName = payload?.lastName;
-            const phone = payload?.customerPhone;
-            const customerName = `${firstName} ${lastName}`;
 
+
+            // ✅ Notification
+            const firstName = orderStatusResp?.metadata?.payment_page_sdk_payload?.firstName
+            const lastName = orderStatusResp?.metadata?.payment_page_sdk_payload?.lastName
+            const phone = orderStatusResp?.metadata?.payment_page_sdk_payload?.customerPhone
+            const customerName = `${firstName} ${lastName}`
             const notification = await Notification.create({
-                userId: order.userId,
+                userId: pendingOrder.userId,
                 title: "Order created",
                 message: `Order created by ${firstName} ${lastName}`,
-                orderId: order._id,
+                orderId: pendingOrder._id,
                 notificationType: "ORDER",
                 receiver: "admin",
-                orderType: order.orderType,
-                isMutlipleOrder: order?.isMutlipleOrder
+                orderType: pendingOrder.orderType,
+                isMutlipleOrder: pendingOrder?.isMutlipleOrder
             });
 
             await broadcast({ type: "admin-notification", data: notification });
 
-            // ✅ Clear cart
-            await Cart.deleteMany({ userId: order.userId });
 
-            await publisSNSForOrder(`${phone}`, customerName);
+
+            // ✅ Clear cart
+            await Cart.deleteMany({ userId: pendingOrder.userId });
+
+
+            await publisSNSForOrder(`${phone}`, customerName,);
 
             // ✅ Redirect success
+            // return res.redirect(`http://localhost:3000/thankyouPopup?order_id=${orderId}`);
             return res.redirect(`${process.env.WEBSITE_BASE_URL}/thankyouPopup?order_id=${orderId}`);
+
+
         }
 
-        // 6. FAILURE or still pending
-        if (FAILED_STATUSES.includes(orderStatus)) {
-            order.payment.status = "Failed";
-            await order.save();
+        // ❌ Handle failure
+        let message = "";
+        switch (orderStatus) {
+            case "PENDING":
+            case "PENDING_VBV":
+                message = "Order payment pending";
+                break;
+            case "AUTHORIZATION_FAILED":
+                message = "Order payment authorization failed";
+                break;
+            case "AUTHENTICATION_FAILED":
+                message = "Order payment authentication failed";
+                break;
+            default:
+                message = "Order status: " + orderStatus;
+                break;
         }
 
-        const message = getFailureMessage(orderStatus);
         return res.redirect(`${process.env.WEBSITE_BASE_URL}/paymentFailed?reason=${encodeURIComponent(message)}`);
 
     } catch (error) {
@@ -356,15 +343,16 @@ export const placeOrder = async (req, res, next) => {
     const userId = req.user?._id
     const { razorpay_order_id, razorpay_signature, razorpay_payment_id } = req.body
 
+    console.log('req.bosy=====', req.body);
+
     try {
-        const { billingAddress, saveBillingAddress, panImage, panNumber, shippingAddress, payment } = req.body;
+        const { billingAddress, couponCode, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, paidAmount, payment } = req.body;
 
         if (!panImage || !panNumber) {
             return next(new CustomError('pan details is required', 400))
         }
 
-        // fixed: match the nested field, not the whole embedded object
-        const existingOrder = await Order.findOne({ "payment.id": razorpay_payment_id });
+        const existingOrder = await Order.findOne({ payment: { id: razorpay_payment_id } });
         if (existingOrder) {
             return sendResponse(res, 200, { message: 'Order already exists', order: existingOrder });
         }
@@ -406,8 +394,7 @@ export const placeOrder = async (req, res, next) => {
                 }
             );
 
-            // fixed: the code is inside .data (same as the HDFC flow)
-            if (sequelApiResponse.data?.code === 103) {
+            if (sequelApiResponse.code === 103) {
                 return res.status(400).json({
                     success: false,
                     message: "Serviceability check failed",
@@ -418,8 +405,7 @@ export const placeOrder = async (req, res, next) => {
             if (req.body.products.length > 1) {
                 isMutlipleOrder = true
             }
-
-            // Signature is verified, so the payment is real
+            // Create a new order
             const newOrder = await Order.create({
                 ...req.body,
                 isMutlipleOrder,
@@ -429,8 +415,8 @@ export const placeOrder = async (req, res, next) => {
                 payment: {
                     ...payment,
                     id: razorpay_payment_id,
-                    status: payment?.status === "Ad Paid" ? "Ad Paid" : "Fully Paid",
-                    method: payment?.method || "RAZORPAY"
+                    status: payment && payment.status ? payment.status : "Fully Paid",
+                    method: payment && payment.method ? payment.method : "RAZORPAY"
                 }
             });
 
@@ -452,8 +438,10 @@ export const placeOrder = async (req, res, next) => {
                         $set: {
                             panImage,
                             panNumber,
+
                         }
                     },
+
                     { new: true }
                 );
             }
@@ -474,7 +462,7 @@ export const placeOrder = async (req, res, next) => {
                 data: notification
             })
 
-            await publisSNSForOrder(`${phone}`, customerName);
+            await publisSNSForOrder(`${phone}`, customerName,);
             await Cart.deleteMany({ userId });
 
             return sendResponse(res, 200, { message: 'Order placed successfully', order: newOrder })
@@ -483,6 +471,7 @@ export const placeOrder = async (req, res, next) => {
         }
 
     } catch (error) {
+        // console.log(error);
         return next(new CustomError(error.message || 'Failed to place order', 500));
     }
 };
@@ -499,10 +488,11 @@ export const getAllorder = async (req, res, next) => {
         const sortCriteria = sort.toLowerCase() === "oldest" ? { createdAt: 1 } : { createdAt: -1 };
 
         const filter = { userId, status: "CHARGED" };
+        // const filter = { userId };
         const totalOrders = await Order.countDocuments(filter);
 
         const orders = await Order.find(filter).select("_id status grandTotal total discount createdAt").select("products.orderType products.productId")
-            .populate("products.productId", "productName featurerdImage").sort(sortCriteria).skip((page - 1) * size).limit(size).lean();
+        .populate("products.productId", "productName featurerdImage").sort(sortCriteria).skip((page - 1) * size).limit(size).lean();
 
         const totalPages = Math.ceil(totalOrders / size);
         const pageOrders = orders.length;
@@ -523,11 +513,12 @@ export const getorderDetails = async (req, res, next) => {
         const data = await Order.findOne({ _id: id })
         return sendResponse(res, 200, data)
     } catch (err) {
+        // console.log(err);
         return next(new CustomError())
     }
 };
 
-// pending amount for razorpay
+// pending amount for razorpay 
 export const payRemainingprice = async (req, res, next) => {
 
     const userId = req.user?._id
@@ -561,6 +552,7 @@ export const payRemainingprice = async (req, res, next) => {
                 receiver: "admin",
             })
 
+
             await broadcast({
                 type: "admin-notification",
                 data: notification
@@ -572,6 +564,7 @@ export const payRemainingprice = async (req, res, next) => {
             return next(new CustomError("Invalid payment signature", 400));
         }
     } catch (err) {
+        // console.log(err);
         return next(new CustomError())
     }
 };
@@ -653,6 +646,7 @@ export const payPendingAmountHdfc = async (req, res, next) => {
             }
         }, { new: true })
 
+
         const orderSessionResp = await paymentHandler.orderSession({
             order_id: orderId,
             amount,
@@ -665,6 +659,8 @@ export const payPendingAmountHdfc = async (req, res, next) => {
             last_name: user.lastName
         });
 
+        // console.log("ordersessionResp", orderSessionResp);
+
         return res.status(200).json({
             success: true,
             paymentUrl: orderSessionResp.payment_links.web,
@@ -676,8 +672,6 @@ export const payPendingAmountHdfc = async (req, res, next) => {
     }
 };
 
-// Pending-amount top-up. A failed top-up must NOT mark the original order as
-// Failed (it was already paid/advance-paid), so only the CHARGED branch writes.
 export const handlePaymentResponseForPendingAmount = async (req, res, next) => {
     const orderId = req.body.order_id || req.body.orderId;
 
@@ -698,37 +692,53 @@ export const handlePaymentResponseForPendingAmount = async (req, res, next) => {
         if (!pendingOrder) return next(new CustomError("Pending order not found", 404));
 
         if (orderStatus === "CHARGED") {
-            pendingOrder.pendingAmount = 0;
-            pendingOrder.advancePaid = 0;
+            if (pendingOrder) {
+                pendingOrder.pendingAmount = 0;
+                pendingOrder.advancePaid = 0;
 
-            pendingOrder.products.forEach(product => {
-                product.pendingAmount = 0;
-                product.adPaymentAmount = 0;
-            });
+                pendingOrder.products.forEach(product => {
+                    product.pendingAmount = 0;
+                    product.adPaymentAmount = 0;
+                });
 
-            pendingOrder.payment.status = "Fully Paid";
-            await pendingOrder.save();
+                pendingOrder.payment.status = "Fully Paid"; 
+                await pendingOrder.save();
 
-            const username = await User.findById(pendingOrder?.userId)
-            const notification = await Notification.create({
-                userId: pendingOrder?.userId,
-                title: "Pending Amount paid",
-                message: `pending amount paid for  the order ${pendingOrder?._id}  by ${username.firstName} ${username.lastName}`,
-                orderId: pendingOrder?._id,
-                notificationType: "ORDER",
-                receiver: "admin",
-                isMutlipleOrder: pendingOrder?.isMutlipleOrder
-            })
+                const username = await User.findById(pendingOrder?.userId)
+                const notification = await Notification.create({
+                    userId: pendingOrder?.userId,
+                    title: "Pending Amount paid",
+                    message: `pending amount paid for  the order ${pendingOrder?._id}  by ${username.firstName} ${username.lastName}`,
+                    orderId: pendingOrder?._id,
+                    notificationType: "ORDER",
+                    receiver: "admin",
+                    isMutlipleOrder: pendingOrder?.isMutlipleOrder
+                })
 
-            await broadcast({
-                type: "admin-notification",
-                data: notification
-            })
-
+                await broadcast({
+                    type: "admin-notification",
+                    data: notification
+                })
+            }
             return res.redirect(`${process.env.WEBSITE_BASE_URL}/thankyouPopup?order_id=${orderId}`);
         }
 
-        const message = getFailureMessage(orderStatus);
+        let message = "";
+        switch (orderStatus) {
+            case "PENDING":
+            case "PENDING_VBV":
+                message = "Order payment pending";
+                break;
+            case "AUTHORIZATION_FAILED":
+                message = "Order payment authorization failed";
+                break;
+            case "AUTHENTICATION_FAILED":
+                message = "Order payment authentication failed";
+                break;
+            default:
+                message = "Order status: " + orderStatus;
+                break;
+        }
         return res.redirect(`${process.env.WEBSITE_BASE_URL}/paymentFailed?reason=${encodeURIComponent(message)}`);
 
     } catch (error) {
