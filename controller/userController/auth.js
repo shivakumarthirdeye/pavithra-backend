@@ -20,14 +20,14 @@ import otpGenerator from "otp-generator";
 
 
 // ============================================================
-// TEST NUMBERS
+// TEST PHONE NUMBERS
 // ============================================================
 
 const TEST_PHONE_NUMBERS = {};
 
 
 // ============================================================
-// HELPERS
+// EMAIL
 // ============================================================
 
 const normalizeEmail = (email) => {
@@ -38,299 +38,135 @@ const normalizeEmail = (email) => {
 
 
 // ============================================================
-// NORMALIZE COUNTRY CODE
+// WEB PHONE FORMAT
 //
-// Examples:
+// WEB SENDS:
 //
-// "+91"     -> "+91"
-// "91"      -> "+91"
-// "+ 91"    -> "+91"
+// {
+//   phone: "917795330128"
+// }
+//
+// Backend canonical phone format:
+// 917795330128
+//
+// AWS format:
+// +917795330128
 // ============================================================
 
-const normalizeCountryCode = (
-  countryCode = "+91"
-) => {
-  const digits = String(countryCode || "+91")
-    .replace(/\D/g, "");
-
-  if (!digits) {
-    return "+91";
-  }
-
-  return `+${digits}`;
-};
-
-
-// ============================================================
-// EXTRACT LOCAL PHONE NUMBER
-//
-// Converts:
-//
-// 7795330128       -> 7795330128
-// +917795330128   -> 7795330128
-// 917795330128    -> 7795330128
-// 07795330128     -> 7795330128
-//
-// For India.
-// ============================================================
-
-const extractLocalPhone = (
-  phone,
-  countryCode = "+91"
-) => {
+const normalizeWebPhone = (phone) => {
   if (!phone) {
     return "";
   }
 
-  const rawPhone = String(phone).trim();
-
-  const digits = rawPhone.replace(
-    /\D/g,
-    ""
-  );
+  let digits = String(phone)
+    .trim()
+    .replace(/\D/g, "");
 
   if (!digits) {
     return "";
   }
 
-  const normalizedCountryCode =
-    normalizeCountryCode(countryCode);
-
-  const countryDigits =
-    normalizedCountryCode.replace(
-      /\D/g,
-      ""
-    );
-
-  // ----------------------------------------------------------
-  // Already 10 digits
-  // ----------------------------------------------------------
-
+  // 10 digit local Indian number
+  // 7795330128 -> 917795330128
   if (digits.length === 10) {
-    return digits;
+    digits = `91${digits}`;
   }
 
-  // ----------------------------------------------------------
-  // 11 digits with leading zero
-  // 07795330128
-  // ----------------------------------------------------------
-
+  // 11 digit with leading 0
+  // 07795330128 -> 917795330128
   if (
     digits.length === 11 &&
     digits.startsWith("0")
   ) {
-    return digits.substring(1);
+    digits = `91${digits.substring(1)}`;
   }
 
-  // ----------------------------------------------------------
-  // Country code + local number
-  //
-  // 917795330128
-  // ----------------------------------------------------------
-
-  if (
-    digits.length ===
-      countryDigits.length + 10 &&
-    digits.startsWith(countryDigits)
-  ) {
-    return digits.substring(
-      countryDigits.length
-    );
-  }
-
-  // ----------------------------------------------------------
-  // India fallback
-  // ----------------------------------------------------------
-
+  // +91xxxxxxxxxx becomes 12 digits after removing +
   if (
     digits.length === 12 &&
     digits.startsWith("91")
   ) {
-    return digits.substring(2);
+    return digits;
   }
 
-  // ----------------------------------------------------------
-  // Fallback
-  // ----------------------------------------------------------
+  return "";
+};
 
-  return digits;
+
+// ============================================================
+// AWS / E.164 PHONE
+//
+// 917795330128
+//        ↓
+// +917795330128
+// ============================================================
+
+const toE164 = (phone) => {
+  const webPhone =
+    normalizeWebPhone(phone);
+
+  if (!webPhone) {
+    return "";
+  }
+
+  return `+${webPhone}`;
 };
 
 
 // ============================================================
 // PHONE VARIANTS
 //
-// Supports database records stored as:
+// Supports existing DB records:
 //
-// phone: "7795330128"
-// phone: "07795330128"
-// phone: "917795330128"
-// phone: "+917795330128"
-//
-// And records using:
-//
-// countryCode: "+91"
-// phone: "7795330128"
-// ============================================================
-
-const getPhoneVariants = (
-  phone,
-  countryCode = "+91"
-) => {
-  if (!phone) {
-    return [];
-  }
-
-  const rawPhone =
-    String(phone).trim();
-
-  const normalizedCountryCode =
-    normalizeCountryCode(
-      countryCode
-    );
-
-  const countryDigits =
-    normalizedCountryCode.replace(
-      /\D/g,
-      ""
-    );
-
-  const localNumber =
-    extractLocalPhone(
-      rawPhone,
-      normalizedCountryCode
-    );
-
-  if (!localNumber) {
-    return [];
-  }
-
-  const variants = [
-    // Local
-    localNumber,
-
-    // Leading zero
-    `0${localNumber}`,
-
-    // Country code without +
-    `${countryDigits}${localNumber}`,
-
-    // Country code with +
-    `+${countryDigits}${localNumber}`,
-
-    // Normalized E.164
-    `${normalizedCountryCode}${localNumber}`,
-  ];
-
-  return [
-    ...new Set(
-      variants.filter(Boolean)
-    ),
-  ];
-};
-
-
-// ============================================================
-// NORMALIZE PHONE
-//
-// Canonical internal format:
-//
+// 7795330128
+// 07795330128
+// 917795330128
 // +917795330128
 //
-// Used for:
-//
-// - OTP
-// - AWS SNS
-// - OTP verification
+// and countryCode + phone records.
 // ============================================================
 
-const normalizePhone = (
-  phone,
-  countryCode = "+91"
-) => {
-  if (!phone) {
-    return "";
+const getPhoneVariants = (phone) => {
+  const webPhone =
+    normalizeWebPhone(phone);
+
+  if (!webPhone) {
+    return [];
   }
 
-  const normalizedCountryCode =
-    normalizeCountryCode(
-      countryCode
-    );
+  const localPhone =
+    webPhone.substring(2);
 
-  const localNumber =
-    extractLocalPhone(
-      phone,
-      normalizedCountryCode
-    );
-
-  if (!localNumber) {
-    return "";
-  }
-
-  return `${normalizedCountryCode}${localNumber}`;
-};
-
-
-// ============================================================
-// E.164
-// ============================================================
-
-const toE164 = (
-  rawPhone,
-  countryCode = "+91"
-) => {
-  return normalizePhone(
-    rawPhone,
-    countryCode
-  );
+  return [
+    ...new Set([
+      localPhone,
+      `0${localPhone}`,
+      webPhone,
+      `+${webPhone}`,
+    ]),
+  ];
 };
 
 
 // ============================================================
 // FIND USER BY PHONE
-//
-// This is intentionally tolerant.
-//
-// It supports BOTH:
-//
-// A.
-// {
-//   countryCode: "+91",
-//   phone: "7795330128"
-// }
-//
-// B.
-// {
-//   phone: "+917795330128"
-// }
-//
-// It also supports older formats.
 // ============================================================
 
 const findUserByPhone = async (
-  phone,
-  countryCode = "+91"
+  phone
 ) => {
-  if (!phone) {
+  const webPhone =
+    normalizeWebPhone(phone);
+
+  if (!webPhone) {
     return null;
   }
 
-  const normalizedCountryCode =
-    normalizeCountryCode(
-      countryCode
-    );
-
-  const localNumber =
-    extractLocalPhone(
-      phone,
-      normalizedCountryCode
-    );
+  const localPhone =
+    webPhone.substring(2);
 
   const variants =
-    getPhoneVariants(
-      phone,
-      normalizedCountryCode
-    );
+    getPhoneVariants(webPhone);
 
   console.log(
     "========================================"
@@ -341,27 +177,22 @@ const findUserByPhone = async (
   );
 
   console.log(
-    "Incoming phone:",
+    "Incoming:",
     phone
   );
 
   console.log(
-    "Incoming countryCode:",
-    countryCode
-  );
-
-  console.log(
-    "Normalized countryCode:",
-    normalizedCountryCode
+    "Web phone:",
+    webPhone
   );
 
   console.log(
     "Local phone:",
-    localNumber
+    localPhone
   );
 
   console.log(
-    "Phone variants:",
+    "Variants:",
     variants
   );
 
@@ -369,14 +200,9 @@ const findUserByPhone = async (
     "========================================"
   );
 
+
   // ----------------------------------------------------------
-  // 1. Direct phone lookup
-  //
-  // Handles:
-  //
-  // phone: "7795330128"
-  // phone: "+917795330128"
-  // phone: "917795330128"
+  // 1. Phone stored directly
   // ----------------------------------------------------------
 
   let user =
@@ -391,143 +217,48 @@ const findUserByPhone = async (
       "[PHONE LOOKUP] FOUND BY PHONE"
     );
 
-    console.log({
-      id: user._id,
-      phone: user.phone,
-      countryCode: user.countryCode,
-      email: user.email,
-      status: user.status,
+    return user;
+  }
+
+
+  // ----------------------------------------------------------
+  // 2. countryCode + local phone
+  // ----------------------------------------------------------
+
+  user =
+    await User.findOne({
+      countryCode: "+91",
+      phone: localPhone,
     });
+
+  if (user) {
+    console.log(
+      "[PHONE LOOKUP] FOUND BY COUNTRY CODE + PHONE"
+    );
 
     return user;
   }
 
+
   // ----------------------------------------------------------
-  // 2. countryCode + local phone
-  //
-  // Handles:
-  //
-  // countryCode: "+91"
-  // phone: "7795330128"
+  // 3. Phone suffix fallback
   // ----------------------------------------------------------
 
-  if (localNumber) {
-    user =
-      await User.findOne({
-        countryCode:
-          normalizedCountryCode,
+  user =
+    await User.findOne({
+      phone: {
+        $regex: `${localPhone}$`,
+      },
+    });
 
-        phone:
-          localNumber,
-      });
+  if (user) {
+    console.log(
+      "[PHONE LOOKUP] FOUND BY PHONE SUFFIX"
+    );
 
-    if (user) {
-      console.log(
-        "[PHONE LOOKUP] FOUND BY COUNTRY CODE + PHONE"
-      );
-
-      console.log({
-        id: user._id,
-        phone: user.phone,
-        countryCode: user.countryCode,
-        email: user.email,
-        status: user.status,
-      });
-
-      return user;
-    }
+    return user;
   }
 
-  // ----------------------------------------------------------
-  // 3. Search local phone independently
-  // ----------------------------------------------------------
-
-  if (localNumber) {
-    user =
-      await User.findOne({
-        phone:
-          localNumber,
-      });
-
-    if (user) {
-      console.log(
-        "[PHONE LOOKUP] FOUND BY LOCAL PHONE"
-      );
-
-      console.log({
-        id: user._id,
-        phone: user.phone,
-        countryCode: user.countryCode,
-        email: user.email,
-        status: user.status,
-      });
-
-      return user;
-    }
-  }
-
-  // ----------------------------------------------------------
-  // 4. Search E.164 directly
-  // ----------------------------------------------------------
-
-  const e164Phone =
-    `${normalizedCountryCode}${localNumber}`;
-
-  if (localNumber) {
-    user =
-      await User.findOne({
-        phone:
-          e164Phone,
-      });
-
-    if (user) {
-      console.log(
-        "[PHONE LOOKUP] FOUND BY E.164"
-      );
-
-      console.log({
-        id: user._id,
-        phone: user.phone,
-        countryCode: user.countryCode,
-        email: user.email,
-        status: user.status,
-      });
-
-      return user;
-    }
-  }
-
-  // ----------------------------------------------------------
-  // 5. Regex fallback
-  //
-  // Handles old data where phone is stored with
-  // country code, spaces, etc.
-  // ----------------------------------------------------------
-
-  if (localNumber) {
-    user =
-      await User.findOne({
-        phone: {
-          $regex: `${localNumber}$`,
-        },
-      });
-
-    if (user) {
-      console.log(
-        "[PHONE LOOKUP] FOUND BY PHONE SUFFIX"
-      );
-
-      console.log({
-        id: user._id,
-        phone: user.phone,
-        countryCode: user.countryCode,
-        email: user.email,
-        status: user.status,
-      });
-
-      return user;
-    }
-  }
 
   console.log(
     "[PHONE LOOKUP] NO USER FOUND"
@@ -542,7 +273,7 @@ const findUserByPhone = async (
 // ============================================================
 
 const generatePhoneOtp = (
-  normalizedPhone
+  webPhone
 ) => {
   let otp =
     otpGenerator.generate(
@@ -556,7 +287,7 @@ const generatePhoneOtp = (
     );
 
   const e164 =
-    toE164(normalizedPhone);
+    toE164(webPhone);
 
   const isTest =
     Boolean(
@@ -585,17 +316,25 @@ const generatePhoneOtp = (
 // ============================================================
 
 const sendPhoneOtp = async (
-  normalizedPhone,
+  webPhone,
   otp,
   isTest
 ) => {
+  const e164 =
+    toE164(webPhone);
+
   console.log(
     "========== PHONE OTP SEND =========="
   );
 
   console.log(
-    "Phone:",
-    normalizedPhone
+    "Web phone:",
+    webPhone
+  );
+
+  console.log(
+    "AWS phone:",
+    e164
   );
 
   console.log(
@@ -608,39 +347,32 @@ const sendPhoneOtp = async (
     isTest
   );
 
+
   if (isTest) {
     console.log(
-      "[TEST MODE] SNS skipped"
-    );
-
-    console.log(
-      "[TEST MODE] OTP:",
-      otp
-    );
-
-    console.log(
-      "===================================="
+      "[TEST MODE] SNS SKIPPED"
     );
 
     return true;
   }
 
+
   try {
     const sent =
       await publishOtpIN(
-        normalizedPhone,
+        e164,
         otp
       );
 
     if (sent) {
       console.log(
         "[SMS SEND SUCCESS]:",
-        normalizedPhone
+        e164
       );
     } else {
       console.log(
         "[SMS SEND FAILED]:",
-        normalizedPhone
+        e164
       );
     }
 
@@ -655,10 +387,6 @@ const sendPhoneOtp = async (
       error
     );
 
-    console.log(
-      "===================================="
-    );
-
     return false;
   }
 };
@@ -666,7 +394,17 @@ const sendPhoneOtp = async (
 
 // ============================================================
 // REGISTER
-// POST /register
+//
+// WEB:
+//
+// POST /user/register
+//
+// {
+//   firstName,
+//   lastName,
+//   email,
+//   phone: "917795330128"
+// }
 // ============================================================
 
 export const register = async (
@@ -680,13 +418,13 @@ export const register = async (
       lastName,
       phone,
       email,
-      countryCode,
     } = req.body;
 
     console.log(
       "[REGISTER] Request:",
       req.body
     );
+
 
     if (
       !firstName ||
@@ -701,19 +439,13 @@ export const register = async (
       );
     }
 
+
     const normalizedEmail =
       normalizeEmail(email);
 
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode || "+91"
-      );
-
     const normalizedPhone =
-      normalizePhone(
-        phone,
-        normalizedCountryCode
-      );
+      normalizeWebPhone(phone);
+
 
     if (!normalizedEmail) {
       return next(
@@ -724,18 +456,20 @@ export const register = async (
       );
     }
 
+
     if (!normalizedPhone) {
       return next(
         new CustomError(
-          "Phone number is required",
+          "Invalid phone number",
           400
         )
       );
     }
 
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
     // Existing email
-    // ----------------------------------------------------------
+    // --------------------------------------------------------
 
     const existingUserByEmail =
       await User.findOne({
@@ -752,14 +486,14 @@ export const register = async (
       );
     }
 
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
     // Existing phone
-    // ----------------------------------------------------------
+    // --------------------------------------------------------
 
     const existingUserByPhone =
       await findUserByPhone(
-        phone,
-        normalizedCountryCode
+        normalizedPhone
       );
 
     if (existingUserByPhone) {
@@ -771,9 +505,14 @@ export const register = async (
       );
     }
 
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
     // Pending registration
-    // ----------------------------------------------------------
+    //
+    // Store phone in WEB format.
+    //
+    // 917795330128
+    // --------------------------------------------------------
 
     const registrationData = {
       ...req.body,
@@ -786,15 +525,16 @@ export const register = async (
           ? lastName.trim()
           : "",
 
-      phone:
-        normalizedPhone,
-
       email:
         normalizedEmail,
 
+      phone:
+        normalizedPhone,
+
       countryCode:
-        normalizedCountryCode,
+        "+91",
     };
+
 
     await notVerfied.findOneAndUpdate(
       {
@@ -811,24 +551,43 @@ export const register = async (
       }
     );
 
-    // ----------------------------------------------------------
-    // Delete old signup OTPs
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
+    // Delete previous signup OTP
+    // --------------------------------------------------------
 
     await Otp.deleteMany({
-      phone:
-        normalizedPhone,
+      $or: [
+        {
+          phone:
+            normalizedPhone,
 
-      type:
-        "USER",
+          type:
+            "USER",
 
-      purpose:
-        "SIGNUP",
+          purpose:
+            "SIGNUP",
+        },
+
+        {
+          phone:
+            toE164(
+              normalizedPhone
+            ),
+
+          type:
+            "USER",
+
+          purpose:
+            "SIGNUP",
+        },
+      ],
     });
 
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
     // Generate OTP
-    // ----------------------------------------------------------
+    // --------------------------------------------------------
 
     const {
       otp: otpPhone,
@@ -838,9 +597,12 @@ export const register = async (
         normalizedPhone
       );
 
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
     // Store OTP
-    // ----------------------------------------------------------
+    //
+    // Store using WEB phone format.
+    // --------------------------------------------------------
 
     await Otp.create({
       phone:
@@ -856,9 +618,10 @@ export const register = async (
         otpPhone,
     });
 
-    // ----------------------------------------------------------
+
+    // --------------------------------------------------------
     // Send OTP
-    // ----------------------------------------------------------
+    // --------------------------------------------------------
 
     const sent =
       await sendPhoneOtp(
@@ -875,6 +638,7 @@ export const register = async (
         )
       );
     }
+
 
     return sendResponse(
       res,
@@ -912,549 +676,664 @@ export const register = async (
 
 // ============================================================
 // VERIFY EMAIL OTP REGISTRATION
-// POST /verify-otp
+// POST /user/verify-otp
 // ============================================================
 
-export const verifyOtpController = async (
-  req,
-  res,
-  next
-) => {
-  const {
-    email,
-    otp,
-  } = req.body;
-
-  if (!email || !otp) {
-    return next(
-      new CustomError(
-        "Email and OTP are required",
-        400
-      )
-    );
-  }
-
-  try {
-    const normalizedEmail =
-      normalizeEmail(email);
-
-    const isValid =
-      await verifyOtp(
-        normalizedEmail,
-        otp.trim()
-      );
-
-    if (!isValid) {
-      return next(
-        new CustomError(
-          "Invalid or expired OTP",
-          400
-        )
-      );
-    }
-
-    const getUserData =
-      await notVerfied.findOne({
-        email:
-          normalizedEmail,
-      });
-
-    if (!getUserData) {
-      return next(
-        new CustomError(
-          "Registration details not found. Please register again.",
-          404
-        )
-      );
-    }
-
-    const userData =
-      getUserData.toObject();
-
-    userData.email =
-      normalizedEmail;
-
-    const existingUser =
-      await User.findOne({
-        email:
-          normalizedEmail,
-      });
-
-    if (existingUser) {
-      await notVerfied.findOneAndDelete({
-        email:
-          normalizedEmail,
-      });
-
-      return next(
-        new CustomError(
-          "User already exists",
-          409
-        )
-      );
-    }
-
-    const user =
-      await User.create(
-        userData
-      );
-
-    await notVerfied.findOneAndDelete({
-      email:
-        normalizedEmail,
-    });
-
-    const payload = {
-      _id:
-        user._id,
-
-      firstName:
-        user.firstName,
-
-      email:
-        user.email,
-    };
-
-    const token =
-      JwtService.sign(
-        payload
-      );
-
-    const notification =
-      await Notification.create({
-        title:
-          "New user registered",
-
-        receiver:
-          "admin",
-
-        userId:
-          user._id,
-      });
-
-    await broadcast({
-      type:
-        "admin-notification",
-
-      data:
-        notification,
-    });
-
-    return sendResponse(
-      res,
-      200,
-      {
-        message:
-          "OTP verified and account created successfully",
-
-        user,
-
-        token,
-      }
-    );
-  } catch (err) {
-    console.error(
-      "[VERIFY EMAIL OTP ERROR]",
-      err
-    );
-
-    if (err?.code === 11000) {
-      return next(
-        new CustomError(
-          "User already exists",
-          409
-        )
-      );
-    }
-
-    return next(
-      new CustomError(
-        err?.message ||
-          "Unable to create account",
-        500
-      )
-    );
-  }
-};
-
-
-// ============================================================
-// VERIFY PHONE OTP REGISTRATION
-// POST /verify-phone-otp
-// ============================================================
-
-export const verifyPhoneOtpController = async (
-  req,
-  res,
-  next
-) => {
-  const {
-    phone,
-    otp,
-    countryCode,
-  } = req.body;
-
-  console.log(
-    "[VERIFY SIGNUP PHONE OTP]",
-    {
-      phone,
-      otp,
-      countryCode,
-    }
-  );
-
-  if (!phone || !otp) {
-    return next(
-      new CustomError(
-        "Phone number and OTP are required",
-        400
-      )
-    );
-  }
-
-  try {
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode || "+91"
-      );
-
-    const normalizedPhone =
-      normalizePhone(
-        phone,
-        normalizedCountryCode
-      );
-
-    const isValid =
-      await verifyPhoneOtp(
-        normalizedPhone,
-        otp.trim(),
-        "SIGNUP"
-      );
-
-    if (!isValid) {
-      return next(
-        new CustomError(
-          "Invalid or expired OTP",
-          400
-        )
-      );
-    }
-
-    const getUserData =
-      await notVerfied.findOne({
-        phone:
-          normalizedPhone,
-      });
-
-    if (!getUserData) {
-      return next(
-        new CustomError(
-          "Registration details not found. Please register again.",
-          404
-        )
-      );
-    }
-
-    const userData =
-      getUserData.toObject();
-
-    const normalizedEmail =
-      normalizeEmail(
-        userData.email
-      );
-
-    userData.email =
-      normalizedEmail;
-
-    userData.phone =
-      normalizedPhone;
-
-    userData.countryCode =
-      normalizedCountryCode;
-
-    // ----------------------------------------------------------
-    // Existing email
-    // ----------------------------------------------------------
-
-    const existingUserByEmail =
-      await User.findOne({
-        email:
-          normalizedEmail,
-      });
-
-    if (existingUserByEmail) {
-      await notVerfied.findOneAndDelete({
-        phone:
-          normalizedPhone,
-      });
-
-      return next(
-        new CustomError(
-          "User already exists",
-          409
-        )
-      );
-    }
-
-    // ----------------------------------------------------------
-    // Existing phone
-    // ----------------------------------------------------------
-
-    const existingUserByPhone =
-      await findUserByPhone(
-        normalizedPhone,
-        normalizedCountryCode
-      );
-
-    if (existingUserByPhone) {
-      await notVerfied.findOneAndDelete({
-        phone:
-          normalizedPhone,
-      });
-
-      return next(
-        new CustomError(
-          "Phone number is already registered",
-          409
-        )
-      );
-    }
-
-    // ----------------------------------------------------------
-    // Create user
-    // ----------------------------------------------------------
-
-    const user =
-      await User.create(
-        userData
-      );
-
-    // ----------------------------------------------------------
-    // Remove pending registration
-    // ----------------------------------------------------------
-
-    await notVerfied.findOneAndDelete({
-      phone:
-        normalizedPhone,
-    });
-
-    // ----------------------------------------------------------
-    // JWT
-    // ----------------------------------------------------------
-
-    const payload = {
-      _id:
-        user._id,
-
-      firstName:
-        user.firstName,
-
-      phone:
-        user.phone,
-
-      email:
-        user.email,
-    };
-
-    const token =
-      JwtService.sign(
-        payload
-      );
-
-    // ----------------------------------------------------------
-    // Notification
-    // ----------------------------------------------------------
-
-    const notification =
-      await Notification.create({
-        title:
-          "New user registered",
-
-        receiver:
-          "admin",
-
-        userId:
-          user._id,
-      });
-
-    await broadcast({
-      type:
-        "admin-notification",
-
-      data:
-        notification,
-    });
-
-    return sendResponse(
-      res,
-      200,
-      {
-        message:
-          "OTP verified and account created successfully",
-
-        user,
-
-        token,
-      }
-    );
-  } catch (err) {
-    console.error(
-      "[VERIFY SIGNUP PHONE OTP ERROR]",
-      err
-    );
-
-    if (err?.code === 11000) {
-      return next(
-        new CustomError(
-          "User already exists",
-          409
-        )
-      );
-    }
-
-    return next(
-      new CustomError(
-        err?.message ||
-          "Unable to create account",
-        500
-      )
-    );
-  }
-};
-
-
-// ============================================================
-// RESEND REGISTRATION OTP
-// POST /resendOtpForRegistration
-// ============================================================
-
-export const resendOtpForRegistration = async (
-  req,
-  res,
-  next
-) => {
-  try {
+export const verifyOtpController =
+  async (
+    req,
+    res,
+    next
+  ) => {
     const {
-      phone,
-      mobile,
-      countryCode,
+      email,
+      otp,
     } = req.body;
 
-    const incomingPhone =
-      phone || mobile;
-
-    if (!incomingPhone) {
+    if (!email || !otp) {
       return next(
         new CustomError(
-          "Phone number is required",
+          "Email and OTP are required",
           400
         )
       );
     }
 
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode || "+91"
+
+    try {
+      const normalizedEmail =
+        normalizeEmail(email);
+
+      const isValid =
+        await verifyOtp(
+          normalizedEmail,
+          otp.trim()
+        );
+
+      if (!isValid) {
+        return next(
+          new CustomError(
+            "Invalid or expired OTP",
+            400
+          )
+        );
+      }
+
+
+      const getUserData =
+        await notVerfied.findOne({
+          email:
+            normalizedEmail,
+        });
+
+      if (!getUserData) {
+        return next(
+          new CustomError(
+            "Registration details not found. Please register again.",
+            404
+          )
+        );
+      }
+
+
+      const userData =
+        getUserData.toObject();
+
+      userData.email =
+        normalizedEmail;
+
+
+      const existingUser =
+        await User.findOne({
+          email:
+            normalizedEmail,
+        });
+
+      if (existingUser) {
+        await notVerfied.findOneAndDelete({
+          email:
+            normalizedEmail,
+        });
+
+        return next(
+          new CustomError(
+            "User already exists",
+            409
+          )
+        );
+      }
+
+
+      const user =
+        await User.create(
+          userData
+        );
+
+
+      await notVerfied.findOneAndDelete({
+        email:
+          normalizedEmail,
+      });
+
+
+      const payload = {
+        _id:
+          user._id,
+
+        firstName:
+          user.firstName,
+
+        email:
+          user.email,
+      };
+
+
+      const token =
+        JwtService.sign(
+          payload
+        );
+
+
+      const notification =
+        await Notification.create({
+          title:
+            "New user registered",
+
+          receiver:
+            "admin",
+
+          userId:
+            user._id,
+        });
+
+
+      await broadcast({
+        type:
+          "admin-notification",
+
+        data:
+          notification,
+      });
+
+
+      return sendResponse(
+        res,
+        200,
+        {
+          message:
+            "OTP verified and account created successfully",
+
+          user,
+
+          token,
+        }
+      );
+    } catch (err) {
+      console.error(
+        "[VERIFY EMAIL OTP ERROR]",
+        err
       );
 
-    const normalizedPhone =
-      normalizePhone(
-        incomingPhone,
-        normalizedCountryCode
-      );
+      if (err?.code === 11000) {
+        return next(
+          new CustomError(
+            "User already exists",
+            409
+          )
+        );
+      }
 
-    const existingUser =
-      await findUserByPhone(
-        incomingPhone,
-        normalizedCountryCode
-      );
-
-    if (existingUser) {
       return next(
         new CustomError(
-          "Phone number is already registered",
-          409
-        )
-      );
-    }
-
-    await Otp.deleteMany({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "SIGNUP",
-    });
-
-    const {
-      otp: OTP,
-      isTest,
-    } =
-      generatePhoneOtp(
-        normalizedPhone
-      );
-
-    await Otp.create({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "SIGNUP",
-
-      otp:
-        OTP,
-    });
-
-    const sent =
-      await sendPhoneOtp(
-        normalizedPhone,
-        OTP,
-        isTest
-      );
-
-    if (!sent) {
-      return next(
-        new CustomError(
-          "Failed to send OTP. Please try again.",
+          err?.message ||
+            "Unable to create account",
           500
         )
       );
     }
+  };
 
-    return sendResponse(
-      res,
-      200,
+
+// ============================================================
+// VERIFY PHONE OTP REGISTRATION
+//
+// WEB:
+//
+// POST /user/verify-phone-otp
+//
+// {
+//   phone: "917795330128",
+//   otp: "123456"
+// }
+// ============================================================
+
+export const verifyPhoneOtpController =
+  async (
+    req,
+    res,
+    next
+  ) => {
+    const {
+      phone,
+      otp,
+    } = req.body;
+
+
+    console.log(
+      "[VERIFY SIGNUP PHONE OTP]",
       {
-        message:
-          "OTP sent successfully",
+        phone,
+        otp,
       }
     );
-  } catch (error) {
-    console.error(
-      "[RESEND REGISTRATION OTP ERROR]",
-      error
-    );
 
-    return next(
-      new CustomError(
-        error?.message ||
-          "Unable to resend OTP",
-        500
-      )
-    );
-  }
-};
+
+    if (!phone || !otp) {
+      return next(
+        new CustomError(
+          "Phone number and OTP are required",
+          400
+        )
+      );
+    }
+
+
+    try {
+      const normalizedPhone =
+        normalizeWebPhone(phone);
+
+
+      if (!normalizedPhone) {
+        return next(
+          new CustomError(
+            "Invalid phone number",
+            400
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Verify using the same phone value stored during signup
+      // ------------------------------------------------------
+
+      const isValid =
+        await verifyPhoneOtp(
+          normalizedPhone,
+          otp.trim(),
+          "SIGNUP"
+        );
+
+
+      if (!isValid) {
+        return next(
+          new CustomError(
+            "Invalid or expired OTP",
+            400
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Pending registration
+      // ------------------------------------------------------
+
+      let getUserData =
+        await notVerfied.findOne({
+          phone:
+            normalizedPhone,
+        });
+
+
+      // Existing old pending data
+      if (!getUserData) {
+        getUserData =
+          await notVerfied.findOne({
+            phone: {
+              $in:
+                getPhoneVariants(
+                  normalizedPhone
+                ),
+            },
+          });
+      }
+
+
+      if (!getUserData) {
+        return next(
+          new CustomError(
+            "Registration details not found. Please register again.",
+            404
+          )
+        );
+      }
+
+
+      const userData =
+        getUserData.toObject();
+
+
+      userData.email =
+        normalizeEmail(
+          userData.email
+        );
+
+
+      // New users are stored using
+      // web-compatible phone format.
+      userData.phone =
+        normalizedPhone;
+
+
+      userData.countryCode =
+        "+91";
+
+
+      // ------------------------------------------------------
+      // Existing email
+      // ------------------------------------------------------
+
+      const existingUserByEmail =
+        await User.findOne({
+          email:
+            userData.email,
+        });
+
+
+      if (existingUserByEmail) {
+        await notVerfied.findOneAndDelete({
+          _id:
+            getUserData._id,
+        });
+
+        return next(
+          new CustomError(
+            "User already exists",
+            409
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Existing phone
+      // ------------------------------------------------------
+
+      const existingUserByPhone =
+        await findUserByPhone(
+          normalizedPhone
+        );
+
+
+      if (existingUserByPhone) {
+        await notVerfied.findOneAndDelete({
+          _id:
+            getUserData._id,
+        });
+
+        return next(
+          new CustomError(
+            "Phone number is already registered",
+            409
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Create user
+      // ------------------------------------------------------
+
+      const user =
+        await User.create(
+          userData
+        );
+
+
+      // ------------------------------------------------------
+      // Delete pending registration
+      // ------------------------------------------------------
+
+      await notVerfied.findOneAndDelete({
+        _id:
+          getUserData._id,
+      });
+
+
+      // ------------------------------------------------------
+      // JWT
+      // ------------------------------------------------------
+
+      const payload = {
+        _id:
+          user._id,
+
+        firstName:
+          user.firstName,
+
+        phone:
+          user.phone,
+
+        email:
+          user.email,
+      };
+
+
+      const token =
+        JwtService.sign(
+          payload
+        );
+
+
+      // ------------------------------------------------------
+      // Notification
+      // ------------------------------------------------------
+
+      const notification =
+        await Notification.create({
+          title:
+            "New user registered",
+
+          receiver:
+            "admin",
+
+          userId:
+            user._id,
+        });
+
+
+      await broadcast({
+        type:
+          "admin-notification",
+
+        data:
+          notification,
+      });
+
+
+      return sendResponse(
+        res,
+        200,
+        {
+          message:
+            "OTP verified and account created successfully",
+
+          user,
+
+          token,
+        }
+      );
+    } catch (err) {
+      console.error(
+        "[VERIFY SIGNUP PHONE OTP ERROR]",
+        err
+      );
+
+      if (err?.code === 11000) {
+        return next(
+          new CustomError(
+            "User already exists",
+            409
+          )
+        );
+      }
+
+      return next(
+        new CustomError(
+          err?.message ||
+            "Unable to create account",
+          500
+        )
+      );
+    }
+  };
+
+
+// ============================================================
+// RESEND REGISTRATION OTP
+//
+// WEB:
+//
+// POST /user/resendOtpForRegistration
+//
+// {
+//   phone: "917795330128"
+// }
+// ============================================================
+
+export const resendOtpForRegistration =
+  async (
+    req,
+    res,
+    next
+  ) => {
+    try {
+      const {
+        phone,
+      } = req.body;
+
+
+      if (!phone) {
+        return next(
+          new CustomError(
+            "Phone number is required",
+            400
+          )
+        );
+      }
+
+
+      const normalizedPhone =
+        normalizeWebPhone(phone);
+
+
+      if (!normalizedPhone) {
+        return next(
+          new CustomError(
+            "Invalid phone number",
+            400
+          )
+        );
+      }
+
+
+      const existingUser =
+        await findUserByPhone(
+          normalizedPhone
+        );
+
+
+      if (existingUser) {
+        return next(
+          new CustomError(
+            "Phone number is already registered",
+            409
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Delete old signup OTP
+      // ------------------------------------------------------
+
+      await Otp.deleteMany({
+        $or: [
+          {
+            phone:
+              normalizedPhone,
+
+            type:
+              "USER",
+
+            purpose:
+              "SIGNUP",
+          },
+
+          {
+            phone:
+              toE164(
+                normalizedPhone
+              ),
+
+            type:
+              "USER",
+
+            purpose:
+              "SIGNUP",
+          },
+        ],
+      });
+
+
+      // ------------------------------------------------------
+      // Generate
+      // ------------------------------------------------------
+
+      const {
+        otp: OTP,
+        isTest,
+      } =
+        generatePhoneOtp(
+          normalizedPhone
+        );
+
+
+      // ------------------------------------------------------
+      // Store
+      // ------------------------------------------------------
+
+      await Otp.create({
+        phone:
+          normalizedPhone,
+
+        type:
+          "USER",
+
+        purpose:
+          "SIGNUP",
+
+        otp:
+          OTP,
+      });
+
+
+      // ------------------------------------------------------
+      // Send
+      // ------------------------------------------------------
+
+      const sent =
+        await sendPhoneOtp(
+          normalizedPhone,
+          OTP,
+          isTest
+        );
+
+
+      if (!sent) {
+        return next(
+          new CustomError(
+            "Failed to send OTP. Please try again.",
+            500
+          )
+        );
+      }
+
+
+      return sendResponse(
+        res,
+        200,
+        {
+          message:
+            "OTP sent successfully",
+        }
+      );
+    } catch (error) {
+      console.error(
+        "[RESEND REGISTRATION OTP ERROR]",
+        error
+      );
+
+      return next(
+        new CustomError(
+          error?.message ||
+            "Unable to resend OTP",
+          500
+        )
+      );
+    }
+  };
 
 
 // ============================================================
 // EMAIL LOGIN
-// POST /login
+//
+// POST /user/login
+//
+// {
+//   email: "user@example.com"
+// }
 // ============================================================
 
 export const userLogin = async (
@@ -1466,9 +1345,11 @@ export const userLogin = async (
     email,
   } = req.body;
 
+
   try {
     const normalizedEmail =
       normalizeEmail(email);
+
 
     if (!normalizedEmail) {
       return next(
@@ -1479,11 +1360,13 @@ export const userLogin = async (
       );
     }
 
+
     const isExist =
       await User.findOne({
         email:
           normalizedEmail,
       });
+
 
     if (!isExist) {
       return next(
@@ -1493,6 +1376,7 @@ export const userLogin = async (
         )
       );
     }
+
 
     if (
       isExist.status ===
@@ -1506,18 +1390,22 @@ export const userLogin = async (
       );
     }
 
+
     const otp =
       generateOtp();
+
 
     await storeOtp(
       normalizedEmail,
       otp
     );
 
+
     await sendOtpEmail(
       normalizedEmail,
       otp
     );
+
 
     return sendResponse(
       res,
@@ -1546,525 +1434,330 @@ export const userLogin = async (
 
 // ============================================================
 // VERIFY EMAIL LOGIN OTP
-// POST /verifyLogin
+//
+// POST /user/verifyLogin
 // ============================================================
 
-export const verifyuserLogin = async (
-  req,
-  res,
-  next
-) => {
-  const {
-    email,
-    otp,
-  } = req.body;
-
-  if (!email || !otp) {
-    return next(
-      new CustomError(
-        "Email and OTP are required",
-        400
-      )
-    );
-  }
-
-  try {
-    const normalizedEmail =
-      normalizeEmail(email);
-
-    const isValid =
-      await verifyOtp(
-        normalizedEmail,
-        otp.trim()
-      );
-
-    if (!isValid) {
-      return next(
-        new CustomError(
-          "Invalid or expired OTP",
-          400
-        )
-      );
-    }
-
-    const user =
-      await User.findOne({
-        email:
-          normalizedEmail,
-      });
-
-    if (!user) {
-      return next(
-        new CustomError(
-          "User not found",
-          404
-        )
-      );
-    }
-
-    if (
-      user.status ===
-      "INACTIVE"
-    ) {
-      return next(
-        new CustomError(
-          "Account has been deleted. Please contact support.",
-          403
-        )
-      );
-    }
-
-    const payload = {
-      _id:
-        user._id,
-
-      firstName:
-        user.firstName,
-
-      email:
-        user.email,
-    };
-
-    const token =
-      JwtService.sign(
-        payload
-      );
-
-    return sendResponse(
-      res,
-      200,
-      {
-        data:
-          user,
-
-        token,
-      }
-    );
-  } catch (err) {
-    console.error(
-      "[VERIFY EMAIL LOGIN ERROR]",
-      err
-    );
-
-    return next(
-      new CustomError(
-        err?.message ||
-          "Unable to verify OTP",
-        500
-      )
-    );
-  }
-};
-
-
-// ============================================================
-// PHONE LOGIN
-// POST /loginWithPhone
-//
-// Frontend can send:
-//
-// {
-//   phone: "7795330128"
-// }
-//
-// OR:
-//
-// {
-//   phone: "7795330128",
-//   countryCode: "+91"
-// }
-//
-// OR:
-//
-// {
-//   phone: "+917795330128"
-// }
-//
-// OR:
-//
-// {
-//   mobile: "7795330128",
-//   countryCode: "+91"
-// }
-// ============================================================
-
-export const loginWithPhone = async (
-  req,
-  res,
-  next
-) => {
-  try {
+export const verifyuserLogin =
+  async (
+    req,
+    res,
+    next
+  ) => {
     const {
-      phone,
-      mobile,
-      countryCode,
+      email,
+      otp,
     } = req.body;
 
-    const incomingPhone =
-      phone || mobile;
 
-    const finalCountryCode =
-      normalizeCountryCode(
-        countryCode || "+91"
-      );
-
-    console.log(
-      "========================================"
-    );
-
-    console.log(
-      "[PHONE LOGIN] REQUEST"
-    );
-
-    console.log(
-      "Request body:",
-      req.body
-    );
-
-    console.log(
-      "Phone:",
-      phone
-    );
-
-    console.log(
-      "Mobile:",
-      mobile
-    );
-
-    console.log(
-      "Country code:",
-      countryCode
-    );
-
-    console.log(
-      "Incoming phone:",
-      incomingPhone
-    );
-
-    console.log(
-      "Final country code:",
-      finalCountryCode
-    );
-
-    console.log(
-      "========================================"
-    );
-
-    if (!incomingPhone) {
+    if (!email || !otp) {
       return next(
         new CustomError(
-          "Phone number is required",
+          "Email and OTP are required",
           400
         )
       );
     }
 
-    // ----------------------------------------------------------
-    // Find account
-    // ----------------------------------------------------------
 
-    const phoneExist =
-      await findUserByPhone(
-        incomingPhone,
-        finalCountryCode
+    try {
+      const normalizedEmail =
+        normalizeEmail(email);
+
+
+      const isValid =
+        await verifyOtp(
+          normalizedEmail,
+          otp.trim()
+        );
+
+
+      if (!isValid) {
+        return next(
+          new CustomError(
+            "Invalid or expired OTP",
+            400
+          )
+        );
+      }
+
+
+      const user =
+        await User.findOne({
+          email:
+            normalizedEmail,
+        });
+
+
+      if (!user) {
+        return next(
+          new CustomError(
+            "User not found",
+            404
+          )
+        );
+      }
+
+
+      if (
+        user.status ===
+        "INACTIVE"
+      ) {
+        return next(
+          new CustomError(
+            "Account has been deleted. Please contact support.",
+            403
+          )
+        );
+      }
+
+
+      const payload = {
+        _id:
+          user._id,
+
+        firstName:
+          user.firstName,
+
+        email:
+          user.email,
+      };
+
+
+      const token =
+        JwtService.sign(
+          payload
+        );
+
+
+      return sendResponse(
+        res,
+        200,
+        {
+          data:
+            user,
+
+          token,
+        }
       );
-
-    if (!phoneExist) {
-      console.log(
-        "[PHONE LOGIN] ❌ NO ACCOUNT FOUND"
-      );
-
-      console.log(
-        "[PHONE LOGIN] Incoming:",
-        incomingPhone
-      );
-
-      console.log(
-        "[PHONE LOGIN] Country code:",
-        finalCountryCode
-      );
-
-      console.log(
-        "[PHONE LOGIN] Variants:",
-        getPhoneVariants(
-          incomingPhone,
-          finalCountryCode
-        )
+    } catch (err) {
+      console.error(
+        "[VERIFY EMAIL LOGIN ERROR]",
+        err
       );
 
       return next(
         new CustomError(
-          "No account found",
-          400
-        )
-      );
-    }
-
-    console.log(
-      "[PHONE LOGIN] ✅ USER FOUND"
-    );
-
-    console.log({
-      id:
-        phoneExist._id,
-
-      phone:
-        phoneExist.phone,
-
-      countryCode:
-        phoneExist.countryCode,
-
-      email:
-        phoneExist.email,
-
-      status:
-        phoneExist.status,
-    });
-
-    // ----------------------------------------------------------
-    // Inactive account
-    // ----------------------------------------------------------
-
-    if (
-      phoneExist.status ===
-      "INACTIVE"
-    ) {
-      return next(
-        new CustomError(
-          "Account has been deleted. Please contact support.",
-          403
-        )
-      );
-    }
-
-    // ----------------------------------------------------------
-    // Normalize phone for OTP
-    // ----------------------------------------------------------
-
-    const normalizedPhone =
-      normalizePhone(
-        incomingPhone,
-        finalCountryCode
-      );
-
-    if (!normalizedPhone) {
-      return next(
-        new CustomError(
-          "Invalid phone number",
-          400
-        )
-      );
-    }
-
-    console.log(
-      "[PHONE LOGIN] Normalized OTP phone:",
-      normalizedPhone
-    );
-
-    // ----------------------------------------------------------
-    // Generate LOGIN OTP
-    // ----------------------------------------------------------
-
-    const {
-      otp: OTP,
-      isTest,
-    } =
-      generatePhoneOtp(
-        normalizedPhone
-      );
-
-    console.log(
-      "[PHONE LOGIN] Generated OTP:",
-      OTP
-    );
-
-    // ----------------------------------------------------------
-    // Delete old LOGIN OTP
-    // ----------------------------------------------------------
-
-    await Otp.deleteMany({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "LOGIN",
-    });
-
-    // ----------------------------------------------------------
-    // Store LOGIN OTP
-    // ----------------------------------------------------------
-
-    await Otp.create({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "LOGIN",
-
-      otp:
-        OTP,
-    });
-
-    // ----------------------------------------------------------
-    // Send OTP
-    // ----------------------------------------------------------
-
-    const sent =
-      await sendPhoneOtp(
-        normalizedPhone,
-        OTP,
-        isTest
-      );
-
-    if (!sent) {
-      return next(
-        new CustomError(
-          "Failed to send OTP. Please try again.",
+          err?.message ||
+            "Unable to verify OTP",
           500
         )
       );
     }
+  };
 
-    console.log(
-      "[PHONE LOGIN] ✅ OTP SENT"
-    );
 
-    return sendResponse(
-      res,
-      200,
-      {
-        message:
-          "OTP sent successfully",
+// ============================================================
+// PHONE LOGIN
+//
+// WEB FORMAT:
+//
+// POST /user/loginWithPhone
+//
+// {
+//   "phone": "917795330128"
+// }
+//
+// No countryCode.
+// No mobile.
+// No + required.
+//
+// Backend converts to:
+//
+// +917795330128
+//
+// for AWS SNS.
+// ============================================================
+
+export const loginWithPhone =
+  async (
+    req,
+    res,
+    next
+  ) => {
+    try {
+      const {
+        phone,
+      } = req.body;
+
+
+      console.log(
+        "========================================"
+      );
+
+      console.log(
+        "[PHONE LOGIN]"
+      );
+
+      console.log(
+        "Request body:",
+        req.body
+      );
+
+
+      if (!phone) {
+        return next(
+          new CustomError(
+            "Phone number is required",
+            400
+          )
+        );
       }
-    );
-  } catch (error) {
-    console.error(
-      "[PHONE LOGIN ERROR]",
-      error
-    );
-
-    return next(
-      new CustomError(
-        error?.message ||
-          "Unable to login",
-        500
-      )
-    );
-  }
-};
 
 
-// ============================================================
-// VERIFY PHONE LOGIN OTP
-// POST /verifyLoginWithPhone
-// ============================================================
+      // ------------------------------------------------------
+      // WEB PHONE
+      // ------------------------------------------------------
 
-export const verifyLoginWithPhone = async (
-  req,
-  res,
-  next
-) => {
-  try {
-    const {
-      otp,
-      phone,
-      mobile,
-      countryCode,
-    } = req.body;
+      const normalizedPhone =
+        normalizeWebPhone(phone);
 
-    const incomingPhone =
-      phone || mobile;
 
-    if (!incomingPhone || !otp) {
-      return next(
-        new CustomError(
-          "Phone number and OTP are required",
-          400
-        )
-      );
-    }
+      if (!normalizedPhone) {
+        return next(
+          new CustomError(
+            "Invalid phone number",
+            400
+          )
+        );
+      }
 
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode || "+91"
+
+      console.log(
+        "[PHONE LOGIN] Web phone:",
+        normalizedPhone
       );
 
-    // ----------------------------------------------------------
-    // Find user
-    // ----------------------------------------------------------
 
-    const user =
-      await findUserByPhone(
-        incomingPhone,
-        normalizedCountryCode
+      // ------------------------------------------------------
+      // Find account
+      // ------------------------------------------------------
+
+      const phoneExist =
+        await findUserByPhone(
+          normalizedPhone
+        );
+
+
+      if (!phoneExist) {
+        console.log(
+          "[PHONE LOGIN] NO ACCOUNT FOUND"
+        );
+
+        return next(
+          new CustomError(
+            "No account found",
+            400
+          )
+        );
+      }
+
+
+      console.log(
+        "[PHONE LOGIN] USER FOUND",
+        {
+          id:
+            phoneExist._id,
+
+          phone:
+            phoneExist.phone,
+
+          countryCode:
+            phoneExist.countryCode,
+
+          email:
+            phoneExist.email,
+
+          status:
+            phoneExist.status,
+        }
       );
 
-    if (!user) {
-      return next(
-        new CustomError(
-          "No user found",
-          404
-        )
+
+      // ------------------------------------------------------
+      // Inactive
+      // ------------------------------------------------------
+
+      if (
+        phoneExist.status ===
+        "INACTIVE"
+      ) {
+        return next(
+          new CustomError(
+            "Account has been deleted. Please contact support.",
+            403
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Generate LOGIN OTP
+      // ------------------------------------------------------
+
+      const {
+        otp: OTP,
+        isTest,
+      } =
+        generatePhoneOtp(
+          normalizedPhone
+        );
+
+
+      console.log(
+        "[PHONE LOGIN] Generated OTP:",
+        OTP
       );
-    }
 
-    if (
-      user.status ===
-      "INACTIVE"
-    ) {
-      return next(
-        new CustomError(
-          "Account has been deleted. Please contact support.",
-          403
-        )
-      );
-    }
 
-    // ----------------------------------------------------------
-    // Normalize phone exactly like login
-    // ----------------------------------------------------------
+      // ------------------------------------------------------
+      // Delete old LOGIN OTP
+      // ------------------------------------------------------
 
-    const normalizedPhone =
-      normalizePhone(
-        incomingPhone,
-        normalizedCountryCode
-      );
+      await Otp.deleteMany({
+        $or: [
+          {
+            phone:
+              normalizedPhone,
 
-    if (!normalizedPhone) {
-      return next(
-        new CustomError(
-          "Invalid phone number",
-          400
-        )
-      );
-    }
+            type:
+              "USER",
 
-    console.log(
-      "[VERIFY PHONE LOGIN]"
-    );
+            purpose:
+              "LOGIN",
+          },
 
-    console.log({
-      incomingPhone,
-      countryCode:
-        normalizedCountryCode,
-      normalizedPhone,
-      otp,
-      userId:
-        user._id,
-    });
+          {
+            phone:
+              toE164(
+                normalizedPhone
+              ),
 
-    // ----------------------------------------------------------
-    // Check LOGIN OTP
-    // ----------------------------------------------------------
+            type:
+              "USER",
 
-    const otpHolder =
-      await Otp.find({
+            purpose:
+              "LOGIN",
+          },
+        ],
+      });
+
+
+      // ------------------------------------------------------
+      // Store
+      // ------------------------------------------------------
+
+      await Otp.create({
         phone:
           normalizedPhone,
 
@@ -2073,50 +1766,190 @@ export const verifyLoginWithPhone = async (
 
         purpose:
           "LOGIN",
+
+        otp:
+          OTP,
       });
 
-    if (
-      otpHolder.length === 0
-    ) {
-      return next(
-        new CustomError(
-          "Oops! OTP got expired",
-          400
-        )
-      );
-    }
 
-    // ----------------------------------------------------------
-    // Verify OTP
-    // ----------------------------------------------------------
+      // ------------------------------------------------------
+      // Send
+      // ------------------------------------------------------
 
-    const isValid =
-      await verifyPhoneOtp(
-        normalizedPhone,
-        otp.trim(),
-        "LOGIN"
-      );
+      const sent =
+        await sendPhoneOtp(
+          normalizedPhone,
+          OTP,
+          isTest
+        );
 
-    if (!isValid) {
+
+      if (!sent) {
+        return next(
+          new CustomError(
+            "Failed to send OTP. Please try again.",
+            500
+          )
+        );
+      }
+
+
       console.log(
-        "[PHONE LOGIN OTP] ❌ INVALID:",
-        normalizedPhone
+        "[PHONE LOGIN] OTP SENT"
+      );
+
+
+      return sendResponse(
+        res,
+        200,
+        {
+          message:
+            "OTP sent successfully",
+        }
+      );
+    } catch (error) {
+      console.error(
+        "[PHONE LOGIN ERROR]",
+        error
       );
 
       return next(
         new CustomError(
-          "Invalid or expired OTP",
-          400
+          error?.message ||
+            "Unable to login",
+          500
         )
       );
     }
+  };
 
-    // ----------------------------------------------------------
-    // JWT
-    // ----------------------------------------------------------
 
-    const token =
-      JwtService.sign({
+// ============================================================
+// VERIFY PHONE LOGIN OTP
+//
+// WEB FORMAT:
+//
+// POST /user/verifyLoginWithPhone
+//
+// {
+//   "phone": "917795330128",
+//   "otp": "123456"
+// }
+// ============================================================
+
+export const verifyLoginWithPhone =
+  async (
+    req,
+    res,
+    next
+  ) => {
+    try {
+      const {
+        phone,
+        otp,
+      } = req.body;
+
+
+      if (!phone || !otp) {
+        return next(
+          new CustomError(
+            "Phone number and OTP are required",
+            400
+          )
+        );
+      }
+
+
+      const normalizedPhone =
+        normalizeWebPhone(phone);
+
+
+      if (!normalizedPhone) {
+        return next(
+          new CustomError(
+            "Invalid phone number",
+            400
+          )
+        );
+      }
+
+
+      console.log(
+        "[VERIFY PHONE LOGIN]",
+        {
+          phone:
+            normalizedPhone,
+
+          otpLength:
+            String(otp).length,
+        }
+      );
+
+
+      // ------------------------------------------------------
+      // Find user
+      // ------------------------------------------------------
+
+      const user =
+        await findUserByPhone(
+          normalizedPhone
+        );
+
+
+      if (!user) {
+        return next(
+          new CustomError(
+            "No user found",
+            404
+          )
+        );
+      }
+
+
+      if (
+        user.status ===
+        "INACTIVE"
+      ) {
+        return next(
+          new CustomError(
+            "Account has been deleted. Please contact support.",
+            403
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Verify LOGIN OTP
+      // ------------------------------------------------------
+
+      const isValid =
+        await verifyPhoneOtp(
+          normalizedPhone,
+          String(otp).trim(),
+          "LOGIN"
+        );
+
+
+      if (!isValid) {
+        console.log(
+          "[PHONE LOGIN] INVALID OTP"
+        );
+
+        return next(
+          new CustomError(
+            "Invalid or expired OTP",
+            400
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // JWT
+      // ------------------------------------------------------
+
+      const payload = {
         _id:
           user._id,
 
@@ -2128,221 +1961,243 @@ export const verifyLoginWithPhone = async (
 
         email:
           user.email,
-      });
-
-    // ----------------------------------------------------------
-    // Cleanup OTP
-    // ----------------------------------------------------------
-
-    await Otp.deleteMany({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "LOGIN",
-    });
-
-    console.log(
-      "[PHONE LOGIN] ✅ LOGIN SUCCESS:",
-      user._id
-    );
-
-    return sendResponse(
-      res,
-      200,
-      {
-        token,
-
-        user,
-
-        message:
-          "Login successful",
-      }
-    );
-  } catch (error) {
-    console.error(
-      "[VERIFY PHONE LOGIN ERROR]",
-      error
-    );
-
-    return next(
-      new CustomError(
-        error?.message ||
-          "Unable to verify login OTP",
-        500
-      )
-    );
-  }
-};
+      };
 
 
-// ============================================================
-// RESEND PHONE LOGIN OTP
-// POST /resendOtpForLogin
-// ============================================================
+      const token =
+        JwtService.sign(
+          payload
+        );
 
-export const resendOtpForLogin = async (
-  req,
-  res,
-  next
-) => {
-  try {
-    const {
-      phone,
-      mobile,
-      countryCode,
-    } = req.body;
 
-    const incomingPhone =
-      phone || mobile;
+      console.log(
+        "[PHONE LOGIN] LOGIN SUCCESS:",
+        user._id
+      );
 
-    if (!incomingPhone) {
+
+      return sendResponse(
+        res,
+        200,
+        {
+          token,
+
+          user,
+
+          message:
+            "Login successful",
+        }
+      );
+    } catch (error) {
+      console.error(
+        "[VERIFY PHONE LOGIN ERROR]",
+        error
+      );
+
       return next(
         new CustomError(
-          "Phone number is required",
-          400
-        )
-      );
-    }
-
-    const normalizedCountryCode =
-      normalizeCountryCode(
-        countryCode || "+91"
-      );
-
-    const normalizedPhone =
-      normalizePhone(
-        incomingPhone,
-        normalizedCountryCode
-      );
-
-    // ----------------------------------------------------------
-    // Find user
-    // ----------------------------------------------------------
-
-    const phoneExist =
-      await findUserByPhone(
-        incomingPhone,
-        normalizedCountryCode
-      );
-
-    if (!phoneExist) {
-      return next(
-        new CustomError(
-          "No account found",
-          400
-        )
-      );
-    }
-
-    if (
-      phoneExist.status ===
-      "INACTIVE"
-    ) {
-      return next(
-        new CustomError(
-          "Account has been deleted. Please contact support.",
-          403
-        )
-      );
-    }
-
-    // ----------------------------------------------------------
-    // Delete old LOGIN OTP
-    // ----------------------------------------------------------
-
-    await Otp.deleteMany({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "LOGIN",
-    });
-
-    // ----------------------------------------------------------
-    // Generate new OTP
-    // ----------------------------------------------------------
-
-    const {
-      otp: OTP,
-      isTest,
-    } =
-      generatePhoneOtp(
-        normalizedPhone
-      );
-
-    // ----------------------------------------------------------
-    // Store new OTP
-    // ----------------------------------------------------------
-
-    await Otp.create({
-      phone:
-        normalizedPhone,
-
-      type:
-        "USER",
-
-      purpose:
-        "LOGIN",
-
-      otp:
-        OTP,
-    });
-
-    // ----------------------------------------------------------
-    // Send OTP
-    // ----------------------------------------------------------
-
-    const sent =
-      await sendPhoneOtp(
-        normalizedPhone,
-        OTP,
-        isTest
-      );
-
-    if (!sent) {
-      return next(
-        new CustomError(
-          "Failed to send OTP. Please try again.",
+          error?.message ||
+            "Unable to verify login OTP",
           500
         )
       );
     }
+  };
 
-    return sendResponse(
-      res,
-      200,
-      {
-        message:
-          "OTP sent successfully",
+
+// ============================================================
+// RESEND PHONE LOGIN OTP
+//
+// WEB:
+//
+// POST /user/resendOtpForLogin
+//
+// {
+//   "phone": "917795330128"
+// }
+// ============================================================
+
+export const resendOtpForLogin =
+  async (
+    req,
+    res,
+    next
+  ) => {
+    try {
+      const {
+        phone,
+      } = req.body;
+
+
+      if (!phone) {
+        return next(
+          new CustomError(
+            "Phone number is required",
+            400
+          )
+        );
       }
-    );
-  } catch (error) {
-    console.error(
-      "[RESEND PHONE LOGIN OTP ERROR]",
-      error
-    );
 
-    return next(
-      new CustomError(
-        error?.message ||
-          "Unable to resend OTP",
-        500
-      )
-    );
-  }
-};
+
+      const normalizedPhone =
+        normalizeWebPhone(phone);
+
+
+      if (!normalizedPhone) {
+        return next(
+          new CustomError(
+            "Invalid phone number",
+            400
+          )
+        );
+      }
+
+
+      const phoneExist =
+        await findUserByPhone(
+          normalizedPhone
+        );
+
+
+      if (!phoneExist) {
+        return next(
+          new CustomError(
+            "No account found",
+            400
+          )
+        );
+      }
+
+
+      if (
+        phoneExist.status ===
+        "INACTIVE"
+      ) {
+        return next(
+          new CustomError(
+            "Account has been deleted. Please contact support.",
+            403
+          )
+        );
+      }
+
+
+      // ------------------------------------------------------
+      // Delete old LOGIN OTP
+      // ------------------------------------------------------
+
+      await Otp.deleteMany({
+        $or: [
+          {
+            phone:
+              normalizedPhone,
+
+            type:
+              "USER",
+
+            purpose:
+              "LOGIN",
+          },
+
+          {
+            phone:
+              toE164(
+                normalizedPhone
+              ),
+
+            type:
+              "USER",
+
+            purpose:
+              "LOGIN",
+          },
+        ],
+      });
+
+
+      // ------------------------------------------------------
+      // Generate
+      // ------------------------------------------------------
+
+      const {
+        otp: OTP,
+        isTest,
+      } =
+        generatePhoneOtp(
+          normalizedPhone
+        );
+
+
+      // ------------------------------------------------------
+      // Store
+      // ------------------------------------------------------
+
+      await Otp.create({
+        phone:
+          normalizedPhone,
+
+        type:
+          "USER",
+
+        purpose:
+          "LOGIN",
+
+        otp:
+          OTP,
+      });
+
+
+      // ------------------------------------------------------
+      // Send
+      // ------------------------------------------------------
+
+      const sent =
+        await sendPhoneOtp(
+          normalizedPhone,
+          OTP,
+          isTest
+        );
+
+
+      if (!sent) {
+        return next(
+          new CustomError(
+            "Failed to send OTP. Please try again.",
+            500
+          )
+        );
+      }
+
+
+      return sendResponse(
+        res,
+        200,
+        {
+          message:
+            "OTP sent successfully",
+        }
+      );
+    } catch (error) {
+      console.error(
+        "[RESEND PHONE LOGIN OTP ERROR]",
+        error
+      );
+
+      return next(
+        new CustomError(
+          error?.message ||
+            "Unable to resend OTP",
+          500
+        )
+      );
+    }
+  };
 
 
 // ============================================================
 // RESEND EMAIL LOGIN OTP
-// POST /resendOtpForLoginWithEmail
+//
+// POST /user/resendOtpForLoginWithEmail
 // ============================================================
 
 export const resendOtpForLoginWithEmail =
@@ -2355,9 +2210,11 @@ export const resendOtpForLoginWithEmail =
       email,
     } = req.body;
 
+
     try {
       const normalizedEmail =
         normalizeEmail(email);
+
 
       if (!normalizedEmail) {
         return next(
@@ -2368,11 +2225,13 @@ export const resendOtpForLoginWithEmail =
         );
       }
 
+
       const isExist =
         await User.findOne({
           email:
             normalizedEmail,
         });
+
 
       if (!isExist) {
         return next(
@@ -2382,6 +2241,7 @@ export const resendOtpForLoginWithEmail =
           )
         );
       }
+
 
       if (
         isExist.status ===
@@ -2395,18 +2255,22 @@ export const resendOtpForLoginWithEmail =
         );
       }
 
+
       const otp =
         generateOtp();
+
 
       await storeOtp(
         normalizedEmail,
         otp
       );
 
+
       await sendOtpEmail(
         normalizedEmail,
         otp
       );
+
 
       return sendResponse(
         res,
