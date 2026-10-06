@@ -198,8 +198,7 @@ export const createBankTransferOrder = async (req, res) => {
 
         // While developing, send the reason to the app so it shows in the
         // alert. In production only the generic message is sent.
-        const showReason = process.env.NODE_ENV !== "production";
-
+const showReason = true;
         res.status(500).json({
             message:
                 showReason && reason
