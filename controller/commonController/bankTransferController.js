@@ -2,18 +2,18 @@ import Order from "../../models/commonModel/orderModel.js";
 import Setting from "../../models/commonModel/settingModel.js";
 import User from "../../models/userModels/user_model.js";
 import { buildOrderFromCart } from "../../utils/bankTransferOrderBuilder.js";
+import { runPostOrderSteps } from "../../utils/bankTransferPostOrder.js";
 
 /*
- * NEW FILE: nothing existing is modified.
  * Path: pavithra-backend/controller/commonController/bankTransferController.js
+ * Changes vs previous version:
+ *  - createBankTransferOrder now runs email + cart clearing (runPostOrderSteps)
+ *  - response is { success, orderId, order }
+ *  - error reason is only exposed outside production
  */
 
 const adminId = (req) => req.admin?._id ?? req.user?._id;
 
-/*
- * The app uploads the receipt straight to S3 (signed URL) and sends only the
- * resulting URL, so no file handling is needed here. We just validate it.
- */
 const cleanUrl = (u) =>
     typeof u === "string" && /^https:\/\//i.test(u.trim()) ? u.trim() : null;
 
@@ -21,7 +21,6 @@ const cleanText = (t) => (typeof t === "string" && t.trim() ? t.trim() : undefin
 
 /* ---------- Save checkout details to the user (same as the web) ---------- */
 
-// A comparable key so the same address is not saved twice.
 const addressKey = (a) =>
     [
         a?.firstName,
@@ -36,12 +35,6 @@ const addressKey = (a) =>
         .map((v) => String(v ?? "").trim().toLowerCase())
         .join("|");
 
-/*
- * Mirrors what placeOrder does when `saveBillingAddress` is true:
- * adds the billing/shipping address to the user and sets the PAN details.
- * Addresses the user already has are skipped, so repeat orders do not
- * create duplicates in their address book.
- */
 const saveCheckoutDetailsToUser = async ({
     userId,
     billingAddress,
@@ -118,11 +111,11 @@ export const updateBankDetails = async (req, res) => {
 
 /* ---------- User (app) ---------- */
 
-// POST /api/user/bank-transfer/orders   (JSON: receiptUrl, referenceNumber?, remarks?, saveBillingAddress?, + your order fields)
+// POST /api/user/bank-transfer/orders
 export const createBankTransferOrder = async (req, res) => {
     try {
         const receiptUrl = cleanUrl(req.body.receiptUrl);
-        const referenceNumber = cleanText(req.body.referenceNumber); // optional in the app
+        const referenceNumber = cleanText(req.body.referenceNumber); // optional
         const remarks = cleanText(req.body.remarks);
 
         if (!receiptUrl) {
@@ -136,7 +129,6 @@ export const createBankTransferOrder = async (req, res) => {
             }
         }
 
-        // Server-side calculation. Must return the order fields plus `amountPayableNow`.
         const { amountPayableNow, ...orderFields } = await buildOrderFromCart(req);
         if (!amountPayableNow || amountPayableNow <= 0) {
             return res.status(400).json({ message: "Invalid payable amount" });
@@ -162,8 +154,7 @@ export const createBankTransferOrder = async (req, res) => {
         });
         await order.save(); // pre-save hook assigns the numeric _id
 
-        // "Save my information for faster checkout": same behaviour as the
-        // web placeOrder. A failure here must never fail the order itself.
+        // Optional "save my information" (must never fail the order)
         const saveFlag = req.body.saveBillingAddress;
         if (saveFlag === true || saveFlag === "true") {
             try {
@@ -179,16 +170,23 @@ export const createBankTransferOrder = async (req, res) => {
             }
         }
 
-        res.status(201).json(order);
+        // Confirmation email + cart clearing (same as HDFC). Never throws.
+        await runPostOrderSteps({ order, userId: req.user._id });
+
+        res.status(201).json({ success: true, orderId: order._id, order });
     } catch (e) {
         if (e.code === 11000) {
             return res.status(409).json({ message: "This reference number was already used" });
         }
 
+        // Known, user-actionable problems from the builder (empty cart,
+        // missing billing address, product removed...). Always shown.
+        if (e.statusCode === 400) {
+            return res.status(400).json({ message: e.message });
+        }
+
         console.error("createBankTransferOrder", e);
 
-        // Work out the real reason. Mongoose validation errors list the
-        // exact fields that failed.
         const reason =
             e?.name === "ValidationError" && e.errors
                 ? Object.values(e.errors)
@@ -196,9 +194,8 @@ export const createBankTransferOrder = async (req, res) => {
                       .join("; ")
                 : e?.message;
 
-        // While developing, send the reason to the app so it shows in the
-        // alert. In production only the generic message is sent.
-const showReason = true;
+        // Reason is shown in the app only outside production.
+        const showReason = process.env.NODE_ENV !== "production";
         res.status(500).json({
             message:
                 showReason && reason
@@ -208,7 +205,7 @@ const showReason = true;
     }
 };
 
-// PATCH /api/user/bank-transfer/orders/:id/resubmit   (JSON: receiptUrl, referenceNumber?, remarks?)
+// PATCH /api/user/bank-transfer/orders/:id/resubmit
 export const resubmitBankTransfer = async (req, res) => {
     try {
         const receiptUrl = cleanUrl(req.body.receiptUrl);
@@ -322,8 +319,7 @@ export const adminVerifyBankTransfer = async (req, res) => {
         order.bankTransfer.verifiedAt = new Date();
         await order.save();
 
-        // ADAPT (optional): do here whatever your HDFC/Razorpay success handler does
-        // after payment (product status -> CONFIRMED, email / push notification).
+        // ADAPT (optional): product status -> CONFIRMED, "payment verified" email/push
         res.json(order);
     } catch (e) {
         console.error("adminVerifyBankTransfer", e);
