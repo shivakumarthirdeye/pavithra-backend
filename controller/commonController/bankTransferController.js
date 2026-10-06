@@ -10,6 +10,7 @@ import { runPostOrderSteps } from "../../utils/bankTransferPostOrder.js";
  *  - createBankTransferOrder now runs email + cart clearing (runPostOrderSteps)
  *  - response is { success, orderId, order }
  *  - error reason is only exposed outside production
+ *  - added getMyBankTransferOrder (GET /orders/:id) for the app's Payment Status screen
  */
 
 const adminId = (req) => req.admin?._id ?? req.user?._id;
@@ -76,7 +77,7 @@ const saveCheckoutDetailsToUser = async ({
 
 /* ---------- Bank details ---------- */
 
-// GET /api/settings/bank-details  (user auth)
+// GET /api/user/bank-transfer/details  (user auth)
 export const getBankDetails = async (req, res) => {
     try {
         const s = await Setting.findOne({ key: "bankDetails" });
@@ -88,7 +89,7 @@ export const getBankDetails = async (req, res) => {
     }
 };
 
-// PUT /api/admin/settings/bank-details  (admin auth)
+// PUT /api/admin/bank-transfer/details  (admin auth)
 export const updateBankDetails = async (req, res) => {
     try {
         const { bankName, branch, accountName, accountNumber, ifsc, swift } = req.body;
@@ -249,6 +250,31 @@ export const resubmitBankTransfer = async (req, res) => {
     }
 };
 
+// GET /api/user/bank-transfer/orders/:id
+export const getMyBankTransferOrder = async (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        if (!Number.isFinite(id)) {
+            return res.status(400).json({ message: "Invalid order id" });
+        }
+
+        const order = await Order.findOne({
+            _id: id,
+            userId: req.user._id,
+            "payment.method": "BANK_TRANSFER",
+        }).select("bankTransfer grandTotal status createdAt");
+
+        if (!order) {
+            return res.status(404).json({ message: "Order not found" });
+        }
+
+        res.json(order);
+    } catch (e) {
+        console.error("getMyBankTransferOrder", e);
+        res.status(500).json({ message: "Server error" });
+    }
+};
+
 // GET /api/user/bank-transfer/orders
 export const getMyBankTransferOrders = async (req, res) => {
     try {
@@ -265,7 +291,7 @@ export const getMyBankTransferOrders = async (req, res) => {
 
 /* ---------- Admin ---------- */
 
-// GET /api/admin/orders/bank-transfer?verificationStatus=PENDING_VERIFICATION
+// GET /api/admin/bank-transfer/orders?verificationStatus=PENDING_VERIFICATION
 export const adminListBankTransfers = async (req, res) => {
     try {
         const { verificationStatus } = req.query;
@@ -284,7 +310,7 @@ export const adminListBankTransfers = async (req, res) => {
     }
 };
 
-// PATCH /api/admin/orders/:id/bank-transfer/verify   body: { amountReceived }
+// PATCH /api/admin/bank-transfer/orders/:id/verify   body: { amountReceived }
 export const adminVerifyBankTransfer = async (req, res) => {
     try {
         const amountReceived = Number(req.body.amountReceived);
@@ -327,7 +353,7 @@ export const adminVerifyBankTransfer = async (req, res) => {
     }
 };
 
-// PATCH /api/admin/orders/:id/bank-transfer/reject   body: { reason }
+// PATCH /api/admin/bank-transfer/orders/:id/reject   body: { reason }
 export const adminRejectBankTransfer = async (req, res) => {
     try {
         const reason = req.body.reason?.trim();

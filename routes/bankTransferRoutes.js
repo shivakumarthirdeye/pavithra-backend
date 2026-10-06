@@ -5,6 +5,7 @@ import {
     updateBankDetails,
     createBankTransferOrder,
     resubmitBankTransfer,
+    getMyBankTransferOrder,
     getMyBankTransferOrders,
     adminListBankTransfers,
     adminVerifyBankTransfer,
@@ -12,7 +13,7 @@ import {
 } from "../controller/commonController/bankTransferController.js";
 
 /*
- * NEW FILE: pavithra-backend/routes/bankTransferRoutes.js
+ * Path: pavithra-backend/routes/bankTransferRoutes.js
  * Mounted in index.js as:
  *   /api/user/bank-transfer   -> userBankTransferRoutes
  *   /api/admin/bank-transfer  -> adminBankTransferRoutes
@@ -24,6 +25,7 @@ export const userBankTransferRoutes = express.Router();
 userBankTransferRoutes.get("/details", isUser, getBankDetails);
 userBankTransferRoutes.post("/orders", isUser, createBankTransferOrder);
 userBankTransferRoutes.get("/orders", isUser, getMyBankTransferOrders);
+userBankTransferRoutes.get("/orders/:id", isUser, getMyBankTransferOrder);
 userBankTransferRoutes.patch("/orders/:id/resubmit", isUser, resubmitBankTransfer);
 
 // ---------- Admin ----------
