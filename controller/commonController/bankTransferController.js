@@ -1,5 +1,6 @@
 import Order from "../../models/commonModel/orderModel.js";
 import Setting from "../../models/commonModel/settingModel.js";
+import User from "../../models/userModels/user_model.js";
 import { buildOrderFromCart } from "../../utils/bankTransferOrderBuilder.js";
 
 /*
@@ -17,6 +18,68 @@ const cleanUrl = (u) =>
     typeof u === "string" && /^https:\/\//i.test(u.trim()) ? u.trim() : null;
 
 const cleanText = (t) => (typeof t === "string" && t.trim() ? t.trim() : undefined);
+
+/* ---------- Save checkout details to the user (same as the web) ---------- */
+
+// A comparable key so the same address is not saved twice.
+const addressKey = (a) =>
+    [
+        a?.firstName,
+        a?.lastName,
+        a?.streetAddress,
+        a?.unit,
+        a?.city,
+        a?.state,
+        a?.pincode,
+        a?.phone,
+    ]
+        .map((v) => String(v ?? "").trim().toLowerCase())
+        .join("|");
+
+/*
+ * Mirrors what placeOrder does when `saveBillingAddress` is true:
+ * adds the billing/shipping address to the user and sets the PAN details.
+ * Addresses the user already has are skipped, so repeat orders do not
+ * create duplicates in their address book.
+ */
+const saveCheckoutDetailsToUser = async ({
+    userId,
+    billingAddress,
+    shippingAddress,
+    panNumber,
+    panImage,
+}) => {
+    const user = await User.findById(userId).select("billingAddress shippingAddress");
+    if (!user) return;
+
+    const push = {};
+    const set = {};
+
+    if (
+        billingAddress &&
+        !(user.billingAddress ?? []).some((a) => addressKey(a) === addressKey(billingAddress))
+    ) {
+        push.billingAddress = billingAddress;
+    }
+
+    if (
+        shippingAddress &&
+        !(user.shippingAddress ?? []).some((a) => addressKey(a) === addressKey(shippingAddress))
+    ) {
+        push.shippingAddress = shippingAddress;
+    }
+
+    if (panNumber) set.panNumber = panNumber;
+    if (panImage) set.panImage = panImage;
+
+    const update = {};
+    if (Object.keys(push).length) update.$push = push;
+    if (Object.keys(set).length) update.$set = set;
+
+    if (Object.keys(update).length) {
+        await User.findByIdAndUpdate(userId, update);
+    }
+};
 
 /* ---------- Bank details ---------- */
 
@@ -55,7 +118,7 @@ export const updateBankDetails = async (req, res) => {
 
 /* ---------- User (app) ---------- */
 
-// POST /api/user/bank-transfer/orders   (JSON: receiptUrl, referenceNumber?, remarks?, + your order fields)
+// POST /api/user/bank-transfer/orders   (JSON: receiptUrl, referenceNumber?, remarks?, saveBillingAddress?, + your order fields)
 export const createBankTransferOrder = async (req, res) => {
     try {
         const receiptUrl = cleanUrl(req.body.receiptUrl);
@@ -99,13 +162,50 @@ export const createBankTransferOrder = async (req, res) => {
         });
         await order.save(); // pre-save hook assigns the numeric _id
 
+        // "Save my information for faster checkout": same behaviour as the
+        // web placeOrder. A failure here must never fail the order itself.
+        const saveFlag = req.body.saveBillingAddress;
+        if (saveFlag === true || saveFlag === "true") {
+            try {
+                await saveCheckoutDetailsToUser({
+                    userId: req.user._id,
+                    billingAddress: orderFields.billingAddress,
+                    shippingAddress: orderFields.shippingAddress,
+                    panNumber: orderFields.panNumber,
+                    panImage: orderFields.panImage,
+                });
+            } catch (saveErr) {
+                console.error("saveCheckoutDetailsToUser", saveErr);
+            }
+        }
+
         res.status(201).json(order);
     } catch (e) {
         if (e.code === 11000) {
             return res.status(409).json({ message: "This reference number was already used" });
         }
+
         console.error("createBankTransferOrder", e);
-        res.status(500).json({ message: "Could not create order" });
+
+        // Work out the real reason. Mongoose validation errors list the
+        // exact fields that failed.
+        const reason =
+            e?.name === "ValidationError" && e.errors
+                ? Object.values(e.errors)
+                      .map((x) => x.message)
+                      .join("; ")
+                : e?.message;
+
+        // While developing, send the reason to the app so it shows in the
+        // alert. In production only the generic message is sent.
+        const showReason = process.env.NODE_ENV !== "production";
+
+        res.status(500).json({
+            message:
+                showReason && reason
+                    ? `Could not create order: ${reason}`
+                    : "Could not create order",
+        });
     }
 };
 
