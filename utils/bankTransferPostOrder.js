@@ -1,26 +1,39 @@
 /*
  * Path: pavithra-backend/utils/bankTransferPostOrder.js
- *
- * Runs the same post-order steps your HDFC success handler runs.
- * Every step is isolated so a failure never cancels the saved order.
+ * Same post-order steps as the HDFC success handler:
+ * confirmation email, SMS, clear cart. Each step is isolated.
  */
 
 import Cart from "../models/userModels/cartModel.js";
-
-// ADAPT 1: import the SAME email function controller/userController/order.js
-// uses after a successful HDFC payment, e.g.
-// import { sendOrderConfirmationEmail } from "../utils/orderMail.js";
+import User from "../models/userModels/user_model.js";
+import { sendConfirmationEmail } from "../services/emailService.js";
+import { publisSNSForOrder } from "./publisSNSForOrder.js";
 
 export const runPostOrderSteps = async ({ order, userId }) => {
-    // 1. Confirmation email
+    let user = null;
+
     try {
-        // ADAPT 2: call exactly what the HDFC flow calls, e.g.
-        // await sendOrderConfirmationEmail(order);
+        user = await User.findById(userId);
+    } catch (err) {
+        console.error("[bank-transfer] user lookup failed", err);
+    }
+
+    const fullName = `${user?.firstName ?? ""} ${user?.lastName ?? ""}`.trim();
+
+    try {
+        await sendConfirmationEmail(order, fullName);
     } catch (err) {
         console.error("[bank-transfer] confirmation email failed", err);
     }
 
-    // 2. Clear the user's cart (same model the builder reads from)
+    try {
+        if (user?.phone) {
+            await publisSNSForOrder(user.phone, fullName);
+        }
+    } catch (err) {
+        console.error("[bank-transfer] SMS failed", err);
+    }
+
     try {
         await Cart.deleteMany({ userId });
     } catch (err) {

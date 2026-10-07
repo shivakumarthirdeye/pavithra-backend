@@ -9,10 +9,10 @@ import { calculatePrice } from "../controller/userController/products.js";
 /*
  * Path: pavithra-backend/utils/bankTransferOrderBuilder.js
  * Changes vs previous version:
- *  - OrderBuildError (400) so the app sees the real reason, even in production
- *  - billing address is validated first, before any DB work
- *  - pincode is cleaned to digits (schema type is Number)
- *  - removed advancePaid / paidAmount (set by admin verification instead)
+ *  - calculatePrice() is wrapped: a bad product now returns a clear 400
+ *    ("Price could not be calculated for <product>") instead of a generic 500
+ *  - price results are checked to be finite numbers before use
+ *  - everything else is unchanged
  */
 
 /** Errors the user can act on. The controller returns these as HTTP 400. */
@@ -136,7 +136,6 @@ export async function buildOrderFromCart(req) {
   let amountPayableNow = 0;
 
   let hasMadeToOrder = false;
-  let hasReadyToShip = false;
 
   const orderProducts = [];
 
@@ -162,8 +161,42 @@ export async function buildOrderFromCart(req) {
       );
     }
 
+    /* calculatePrice can throw on products with missing pricing data.
+       Turn that into a clear 400 and log the product for debugging. */
+    let priceInfo;
+    try {
+      priceInfo = calculatePrice(
+        product.pricing,
+        product.discount,
+        Number(goldrate)
+      );
+    } catch (priceErr) {
+      console.error(
+        "[bank-transfer] calculatePrice failed for product",
+        product._id,
+        priceErr
+      );
+      throw new OrderBuildError(
+        `Price could not be calculated for ${product.productName}`
+      );
+    }
+
     const { totalPrice, sellingPrice, discountPercentage, makingCharges, gst } =
-      calculatePrice(product.pricing, product.discount, Number(goldrate));
+      priceInfo || {};
+
+    if (
+      !Number.isFinite(Number(sellingPrice)) ||
+      !Number.isFinite(Number(totalPrice))
+    ) {
+      console.error(
+        "[bank-transfer] invalid price result for product",
+        product._id,
+        priceInfo
+      );
+      throw new OrderBuildError(
+        `Price could not be calculated for ${product.productName}`
+      );
+    }
 
     const lineTotal = Number(sellingPrice) * quantity;
     const lineMrpTotal = Number(totalPrice) * quantity;
@@ -182,7 +215,6 @@ export async function buildOrderFromCart(req) {
     const isMadeToOrder = orderType === MADE_TO_ORDER;
 
     if (isMadeToOrder) hasMadeToOrder = true;
-    else hasReadyToShip = true;
 
     const paymentOption = normalizePaymentOption(cartItem.paymentOption);
 

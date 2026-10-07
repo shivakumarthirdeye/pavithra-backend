@@ -7,10 +7,10 @@ import { runPostOrderSteps } from "../../utils/bankTransferPostOrder.js";
 /*
  * Path: pavithra-backend/controller/commonController/bankTransferController.js
  * Changes vs previous version:
- *  - createBankTransferOrder now runs email + cart clearing (runPostOrderSteps)
- *  - response is { success, orderId, order }
- *  - error reason is only exposed outside production
- *  - added getMyBankTransferOrder (GET /orders/:id) for the app's Payment Status screen
+ *  - createBankTransferOrder tracks the failing stage (build / save / post)
+ *  - full error + stack always printed to the server log
+ *  - SHOW_ERROR_REASON=true in .env shows the reason in the app (temporary debugging)
+ *  - empty referenceNumber / remarks are never stored (avoids unique-index clashes)
  */
 
 const adminId = (req) => req.admin?._id ?? req.user?._id;
@@ -114,10 +114,12 @@ export const updateBankDetails = async (req, res) => {
 
 // POST /api/user/bank-transfer/orders
 export const createBankTransferOrder = async (req, res) => {
+    let stage = "start";
+
     try {
         const receiptUrl = cleanUrl(req.body.receiptUrl);
         const referenceNumber = cleanText(req.body.referenceNumber); // optional
-        const remarks = cleanText(req.body.remarks);
+        const remarks = cleanText(req.body.remarks); // optional
 
         if (!receiptUrl) {
             return res.status(400).json({ message: "Receipt is required" });
@@ -130,17 +132,22 @@ export const createBankTransferOrder = async (req, res) => {
             }
         }
 
+        /* ---- Stage 1: build the order from the user's cart ---- */
+        stage = "build";
         const { amountPayableNow, ...orderFields } = await buildOrderFromCart(req);
         if (!amountPayableNow || amountPayableNow <= 0) {
             return res.status(400).json({ message: "Invalid payable amount" });
         }
 
+        /* ---- Stage 2: save the order ---- */
+        stage = "save";
         const order = new Order({
             ...orderFields,
             userId: req.user._id,
             status: "PENDING",
             payment: {
-                id: referenceNumber,
+                // payment.status is intentionally NOT set; admin verification sets it
+                ...(referenceNumber ? { id: referenceNumber } : {}),
                 type: "BANK_TRANSFER",
                 method: "BANK_TRANSFER",
             },
@@ -148,12 +155,15 @@ export const createBankTransferOrder = async (req, res) => {
                 verificationStatus: "PENDING_VERIFICATION",
                 amountExpected: amountPayableNow,
                 receiptUrl,
-                referenceNumber,
-                remarks,
+                ...(referenceNumber ? { referenceNumber } : {}),
+                ...(remarks ? { remarks } : {}),
                 submittedAt: new Date(),
             },
         });
         await order.save(); // pre-save hook assigns the numeric _id
+
+        /* ---- Stage 3: post-order steps (never fail the saved order) ---- */
+        stage = "post";
 
         // Optional "save my information" (must never fail the order)
         const saveFlag = req.body.saveBillingAddress;
@@ -171,10 +181,10 @@ export const createBankTransferOrder = async (req, res) => {
             }
         }
 
-        // Confirmation email + cart clearing (same as HDFC). Never throws.
+        // Confirmation email + SMS + cart clearing (same as HDFC). Never throws.
         await runPostOrderSteps({ order, userId: req.user._id });
 
-        res.status(201).json({ success: true, orderId: order._id, order });
+        return res.status(201).json({ success: true, orderId: order._id, order });
     } catch (e) {
         if (e.code === 11000) {
             return res.status(409).json({ message: "This reference number was already used" });
@@ -186,7 +196,13 @@ export const createBankTransferOrder = async (req, res) => {
             return res.status(400).json({ message: e.message });
         }
 
-        console.error("createBankTransferOrder", e);
+        // The real cause always goes to the server log
+        console.error(
+            `createBankTransferOrder FAILED at stage "${stage}":`,
+            e?.name,
+            e?.message
+        );
+        console.error(e?.stack);
 
         const reason =
             e?.name === "ValidationError" && e.errors
@@ -195,12 +211,16 @@ export const createBankTransferOrder = async (req, res) => {
                       .join("; ")
                 : e?.message;
 
-        // Reason is shown in the app only outside production.
-        const showReason = process.env.NODE_ENV !== "production";
-        res.status(500).json({
+        // Reason is shown in the app outside production, or when
+        // SHOW_ERROR_REASON=true is set in .env (remove it after debugging).
+        const showReason =
+            process.env.NODE_ENV !== "production" ||
+            process.env.SHOW_ERROR_REASON === "true";
+
+        return res.status(500).json({
             message:
                 showReason && reason
-                    ? `Could not create order: ${reason}`
+                    ? `Could not create order (${stage}): ${reason}`
                     : "Could not create order",
         });
     }
