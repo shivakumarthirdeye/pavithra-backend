@@ -700,9 +700,13 @@ export const createBankTransferOrder = async (req, res) => {
            DEBUG ERROR RESPONSE
         ======================================================== */
 
-        const showReason =
-            process.env.NODE_ENV !== "production" ||
-            process.env.SHOW_ERROR_REASON === "true";
+const DEBUG_USER_IDS = ["6a9a96f1450f33433c786f41"]; // test account, remove after debugging
+
+const showReason =
+    process.env.NODE_ENV !== "production" ||
+    process.env.SHOW_ERROR_REASON === "true" ||
+    DEBUG_USER_IDS.includes(String(req.user?._id));
+    
 
         return res.status(500).json({
             success: false,
