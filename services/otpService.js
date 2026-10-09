@@ -165,6 +165,27 @@ export const verifyOtp = async (email, otp) => {
 
 
 // ============================================================
+// PHONE VARIANTS FOR OTP LOOKUP
+//
+// Stored format (new):   +917795330128
+// Legacy format (old):   917795330128
+//
+// Both are matched so OTP records created by either
+// version of the code can still be verified.
+// ============================================================
+
+const getOtpPhoneVariants = (phone) => {
+  const digits = String(phone || "").replace(/\D/g, "");
+
+  if (!digits) {
+    return [];
+  }
+
+  return [`+${digits}`, digits];
+};
+
+
+// ============================================================
 // VERIFY PHONE OTP
 //
 // purpose:
@@ -192,12 +213,20 @@ export const verifyPhoneOtp = async (
     return false;
   }
 
+  const phoneVariants = getOtpPhoneVariants(phone);
+
+  if (phoneVariants.length === 0) {
+    return false;
+  }
+
   // ----------------------------------------------------------
-  // Find exact OTP record
+  // Find exact OTP record (either phone format)
   // ----------------------------------------------------------
 
   const record = await Otp.findOne({
-    phone,
+    phone: {
+      $in: phoneVariants,
+    },
     otp,
     type: "USER",
     purpose,
@@ -205,7 +234,11 @@ export const verifyPhoneOtp = async (
 
   if (!record) {
     console.log(
-      "[VERIFY PHONE OTP] OTP record not found"
+      "[VERIFY PHONE OTP] OTP record not found",
+      {
+        phoneVariants,
+        purpose,
+      }
     );
 
     return false;
