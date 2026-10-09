@@ -1,9 +1,9 @@
+
 import crypto from "crypto";
 
 import Otp from "../models/commonModel/otpModel.js";
 
-import {sendEmail} from "./sendMail.js";
-
+import { sendEmail } from "./sendMail.js";
 
 // ============================================================
 // OTP CONFIGURATION
@@ -14,7 +14,6 @@ const OTP_EXPIRATION_MINUTES = 10;
 const OTP_EXPIRATION_MS =
   OTP_EXPIRATION_MINUTES * 60 * 1000;
 
-
 // ============================================================
 // GENERATE EMAIL OTP
 // ============================================================
@@ -22,7 +21,6 @@ const OTP_EXPIRATION_MS =
 export const generateOtp = () => {
   return crypto.randomInt(100000, 1000000).toString();
 };
-
 
 // ============================================================
 // STORE EMAIL OTP
@@ -53,7 +51,6 @@ export const storeOtp = async (email, otp) => {
   );
 };
 
-
 // ============================================================
 // SEND OTP EMAIL
 // ============================================================
@@ -61,7 +58,6 @@ export const storeOtp = async (email, otp) => {
 export const sendOtpEmail = async (email, otp) => {
   const html = `
     <div style="font-family: 'Roboto', sans-serif; width: 100%;">
-
       <div
         style="
           background: #5AB2FF;
@@ -112,9 +108,7 @@ export const sendOtpEmail = async (email, otp) => {
       </div>
 
       <p>Regards,</p>
-
       <p>Pavithra Jewels</p>
-
     </div>
   `;
 
@@ -126,7 +120,6 @@ export const sendOtpEmail = async (email, otp) => {
     html,
   });
 };
-
 
 // ============================================================
 // VERIFY EMAIL OTP
@@ -145,8 +138,7 @@ export const verifyOtp = async (email, otp) => {
   // Explicit 10-minute expiration check.
   if (
     record.expiresAt &&
-    Date.now() >
-      new Date(record.expiresAt).getTime()
+    Date.now() > new Date(record.expiresAt).getTime()
   ) {
     await Otp.deleteOne({
       _id: record._id,
@@ -163,15 +155,14 @@ export const verifyOtp = async (email, otp) => {
   return true;
 };
 
-
 // ============================================================
 // PHONE VARIANTS FOR OTP LOOKUP
 //
-// Stored format (new):   +917795330128
-// Legacy format (old):   917795330128
+// Supports:
+// +917795330128
+// 917795330128
 //
-// Both are matched so OTP records created by either
-// version of the code can still be verified.
+// Also supports legacy records using either format.
 // ============================================================
 
 const getOtpPhoneVariants = (phone) => {
@@ -184,7 +175,6 @@ const getOtpPhoneVariants = (phone) => {
   return [`+${digits}`, digits];
 };
 
-
 // ============================================================
 // VERIFY PHONE OTP
 //
@@ -192,7 +182,10 @@ const getOtpPhoneVariants = (phone) => {
 //   SIGNUP -> registration OTP
 //   LOGIN  -> phone login OTP
 //
-// This keeps signup and login OTPs separate.
+// Returns true only for a valid, unexpired OTP.
+// Returns false for missing, incorrect, or expired OTPs.
+//
+// Never logs the actual OTP or full phone number.
 // ============================================================
 
 export const verifyPhoneOtp = async (
@@ -200,62 +193,93 @@ export const verifyPhoneOtp = async (
   otp,
   purpose
 ) => {
-  console.log(
-    "[VERIFY PHONE OTP]",
-    {
-      phone,
-      otp,
-      purpose,
-    }
-  );
+  if (
+    !phone ||
+    otp === undefined ||
+    otp === null ||
+    !purpose
+  ) {
+    console.log(
+      "[VERIFY PHONE OTP] Required verification data missing"
+    );
 
-  if (!phone || !otp || !purpose) {
+    return false;
+  }
+
+  const submittedOtp = String(otp).trim();
+
+  if (!/^\d{6}$/.test(submittedOtp)) {
+    console.log(
+      "[VERIFY PHONE OTP] Invalid OTP format"
+    );
+
     return false;
   }
 
   const phoneVariants = getOtpPhoneVariants(phone);
 
   if (phoneVariants.length === 0) {
-    return false;
-  }
-
-  // ----------------------------------------------------------
-  // Find exact OTP record (either phone format)
-  // ----------------------------------------------------------
-
-  const record = await Otp.findOne({
-    phone: {
-      $in: phoneVariants,
-    },
-    otp,
-    type: "USER",
-    purpose,
-  });
-
-  if (!record) {
     console.log(
-      "[VERIFY PHONE OTP] OTP record not found",
-      {
-        phoneVariants,
-        purpose,
-      }
+      "[VERIFY PHONE OTP] Invalid phone format"
     );
 
     return false;
   }
 
   // ----------------------------------------------------------
-  // Check 10-minute expiration
+  // Find the latest OTP record for this phone and purpose.
+  //
+  // Do not include the submitted OTP in this query.
+  // Otherwise, an incorrect code looks like a missing record,
+  // making the failure harder to diagnose.
+  // ----------------------------------------------------------
+
+  const record = await Otp.findOne({
+    phone: {
+      $in: phoneVariants,
+    },
+    type: "USER",
+    purpose,
+  }).sort({
+    createdAt: -1,
+  });
+
+  if (!record) {
+    console.log(
+      "[VERIFY PHONE OTP] No matching OTP record"
+    );
+
+    return false;
+  }
+
+  // ----------------------------------------------------------
+  // Validate the record creation time.
+  // ----------------------------------------------------------
+
+  const createdAtTime = new Date(
+    record.createdAt
+  ).getTime();
+
+  if (!Number.isFinite(createdAtTime)) {
+    console.log(
+      "[VERIFY PHONE OTP] OTP record has an invalid timestamp"
+    );
+
+    await Otp.deleteOne({
+      _id: record._id,
+    });
+
+    return false;
+  }
+
+  // ----------------------------------------------------------
+  // Check 10-minute expiration.
   // ----------------------------------------------------------
 
   const otpExpirationTime =
-    new Date(record.createdAt).getTime() +
-    OTP_EXPIRATION_MS;
+    createdAtTime + OTP_EXPIRATION_MS;
 
-  if (
-    Date.now() >
-    otpExpirationTime
-  ) {
+  if (Date.now() >= otpExpirationTime) {
     console.log(
       "[VERIFY PHONE OTP] OTP expired"
     );
@@ -268,7 +292,23 @@ export const verifyPhoneOtp = async (
   }
 
   // ----------------------------------------------------------
-  // OTP is valid
+  // Compare the submitted OTP with the saved OTP.
+  //
+  // Incorrect codes do not delete the valid OTP record.
+  // ----------------------------------------------------------
+
+  if (
+    String(record.otp).trim() !== submittedOtp
+  ) {
+    console.log(
+      "[VERIFY PHONE OTP] Submitted OTP does not match"
+    );
+
+    return false;
+  }
+
+  // ----------------------------------------------------------
+  // OTP is valid.
   // Delete it so it cannot be reused.
   // ----------------------------------------------------------
 
@@ -282,3 +322,4 @@ export const verifyPhoneOtp = async (
 
   return true;
 };
+
