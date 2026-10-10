@@ -378,7 +378,17 @@ export const createBankTransferOrder = async (req, res) => {
             "[bank-transfer] Building order for user:",
             String(req.user._id)
         );
-
+console.log('[bank-transfer] Incoming order payload:', {
+    userId: String(req.user._id),
+    bodyKeys: Object.keys(req.body || {}),
+    productsIsArray: Array.isArray(req.body?.products),
+    productsCount: Array.isArray(req.body?.products)
+        ? req.body.products.length
+        : 0,
+    productIds: Array.isArray(req.body?.products)
+        ? req.body.products.map(item => item?.productId)
+        : [],
+});
         const builtOrder = await buildOrderFromCart(req);
 
         if (!builtOrder) {
