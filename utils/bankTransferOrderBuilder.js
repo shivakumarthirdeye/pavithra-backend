@@ -1,91 +1,57 @@
+
 // utils/bankTransferOrderBuilder.js
 
 import mongoose from "mongoose";
 
 import Cart from "../models/userModels/cartModel.js";
-
 import Product from "../models/adminModels/productModel.js";
-
 import GoldRate from "../models/adminModels/goldRateModel.js";
 
-import {
-  calculatePrice,
-} from "../controller/userController/products.js";
+import { calculatePrice } from "../controller/userController/products.js";
 
-/**
+/*
  * ============================================================
  * ORDER BUILD ERROR
  * ============================================================
- *
- * Errors the user can act on.
- *
- * The controller returns these as HTTP 400.
  */
 
 export class OrderBuildError extends Error {
   constructor(message) {
     super(message);
-
-    this.name =
-      "OrderBuildError";
-
+    this.name = "OrderBuildError";
     this.statusCode = 400;
   }
 }
 
-/**
+/*
  * ============================================================
  * ORDER TYPES
  * ============================================================
  */
 
-const MADE_TO_ORDER =
-  "Made to orders";
+const MADE_TO_ORDER = "Made to orders";
+const READY_TO_SHIP = "Ready to ship orders";
 
-const READY_TO_SHIP =
-  "Ready to ship orders";
-
-/**
+/*
  * ============================================================
  * NUMBER HELPER
  * ============================================================
  */
 
-const toNumber = (
-  value,
-  fallback = 0,
-) => {
+const toNumber = (value, fallback = 0) => {
   const number = Number(value);
 
-  return Number.isFinite(number)
-    ? number
-    : fallback;
+  return Number.isFinite(number) ? number : fallback;
 };
 
-/**
+/*
  * ============================================================
  * PAYMENT OPTION
  * ============================================================
- *
- * Supports:
- *
- * FULL
- * FULL_PAYMENT
- * FULLPAYMENT
- * 100%
- *
- * ADVANCE
- * 50%
- * 50_PERCENT
- * 50_PERCENT_ADVANCE
  */
 
-const normalizePaymentOption = (
-  value,
-) => {
-  const option = String(
-    value ?? "",
-  )
+const normalizePaymentOption = (value) => {
+  const option = String(value ?? "")
     .trim()
     .toUpperCase();
 
@@ -114,120 +80,171 @@ const normalizePaymentOption = (
   return null;
 };
 
-/**
+/*
  * ============================================================
  * PINCODE
  * ============================================================
- *
- * Orders store pincode as a Number.
  */
 
-const toPincode = (
-  value,
-) => {
-  const digits = String(
-    value ?? "",
-  ).replace(/\D/g, "");
+const toPincode = (value) => {
+  const digits = String(value ?? "").replace(/\D/g, "");
 
-  return digits
-    ? Number(digits)
-    : undefined;
+  return digits ? Number(digits) : undefined;
 };
 
-/**
+/*
  * ============================================================
  * ADDRESS
  * ============================================================
  */
 
-const normalizeAddress = (
-  address,
-) => {
-  if (
-    !address ||
-    typeof address !== "object"
-  ) {
+const normalizeAddress = (address) => {
+  if (!address || typeof address !== "object") {
     return null;
   }
 
   return {
-    firstName: String(
-      address.firstName ?? "",
-    ).trim(),
-
-    lastName: String(
-      address.lastName ?? "",
-    ).trim(),
-
-    country: String(
-      address.country ?? "",
-    ).trim(),
-
-    streetAddress: String(
-      address.streetAddress ?? "",
-    ).trim(),
-
-    unit: String(
-      address.unit ?? "",
-    ).trim(),
-
-    landmark: String(
-      address.landmark ?? "",
-    ).trim(),
-
-    city: String(
-      address.city ?? "",
-    ).trim(),
-
-    state: String(
-      address.state ?? "",
-    ).trim(),
-
-    pincode: toPincode(
-      address.pincode,
-    ),
-
-    phone: String(
-      address.phone ?? "",
-    ).trim(),
-
-    email: String(
-      address.email ?? "",
-    ).trim(),
+    firstName: String(address.firstName ?? "").trim(),
+    lastName: String(address.lastName ?? "").trim(),
+    country: String(address.country ?? "").trim(),
+    streetAddress: String(address.streetAddress ?? "").trim(),
+    unit: String(address.unit ?? "").trim(),
+    landmark: String(address.landmark ?? "").trim(),
+    city: String(address.city ?? "").trim(),
+    state: String(address.state ?? "").trim(),
+    pincode: toPincode(address.pincode),
+    phone: String(address.phone ?? "").trim(),
+    email: String(address.email ?? "").trim(),
   };
 };
 
-/**
+/*
  * ============================================================
- * BUILD ORDER FROM CURRENT CART
+ * NORMALIZE REQUEST PRODUCTS
  * ============================================================
  *
- * IMPORTANT:
+ * Supports product IDs supplied by checkout, including:
  *
- * Client-side prices are ignored.
+ * {
+ *   productId: "...",
+ *   quantity: 1,
+ *   paymentOption: "ADVANCE"
+ * }
  *
- * The server calculates:
- *
- * Cart
- *   ↓
- * Product
- *   ↓
- * GoldRate
- *   ↓
- * calculatePrice()
+ * Client-provided prices are deliberately ignored.
+ * Actual prices are calculated from database product records.
  */
 
-export async function buildOrderFromCart(
-  req,
-) {
-  /**
-   * ==========================================================
+const normalizeRequestProducts = (products) => {
+  if (!Array.isArray(products) || products.length === 0) {
+    throw new OrderBuildError(
+      "No products were provided for this order",
+    );
+  }
+
+  if (products.length > 100) {
+    throw new OrderBuildError(
+      "Too many products in one order",
+    );
+  }
+
+  const normalizedProducts = products.map((item, index) => {
+    if (!item || typeof item !== "object") {
+      throw new OrderBuildError(
+        `Invalid product at position ${index + 1}`,
+      );
+    }
+
+    // Support common checkout payload shapes.
+    const rawProductId =
+      item.productId ??
+      item.product?._id ??
+      item._id ??
+      item.product?.productId;
+
+    if (
+      !rawProductId ||
+      !mongoose.Types.ObjectId.isValid(String(rawProductId))
+    ) {
+      throw new OrderBuildError(
+        `Invalid product ID at position ${index + 1}`,
+      );
+    }
+
+    const rawQuantity = Number(item.quantity ?? 1);
+
+    if (
+      !Number.isInteger(rawQuantity) ||
+      rawQuantity < 1 ||
+      rawQuantity > 100
+    ) {
+      throw new OrderBuildError(
+        `Invalid quantity for product at position ${index + 1}`,
+      );
+    }
+
+    return {
+      productId: new mongoose.Types.ObjectId(
+        String(rawProductId),
+      ),
+      quantity: rawQuantity,
+      paymentOption: item.paymentOption,
+    };
+  });
+
+  // Combine duplicate product IDs without trusting client prices.
+  const combined = new Map();
+
+  for (const item of normalizedProducts) {
+    const id = String(item.productId);
+    const existing = combined.get(id);
+
+    if (existing) {
+      const combinedQuantity =
+        existing.quantity + item.quantity;
+
+      if (combinedQuantity > 100) {
+        throw new OrderBuildError(
+          "Maximum quantity for a product is 100",
+        );
+      }
+
+      existing.quantity = combinedQuantity;
+
+      // Preserve the existing payment option when duplicates differ.
+      if (
+        !existing.paymentOption &&
+        item.paymentOption
+      ) {
+        existing.paymentOption = item.paymentOption;
+      }
+    } else {
+      combined.set(id, { ...item });
+    }
+  }
+
+  return Array.from(combined.values());
+};
+
+/*
+ * ============================================================
+ * BUILD ORDER
+ * ============================================================
+ *
+ * Product source priority:
+ *
+ * 1. req.body.products, when checkout sends products.
+ * 2. The user's saved cart, when no products were supplied.
+ *
+ * The server always loads product records and calculates prices.
+ */
+
+export async function buildOrderFromCart(req) {
+  /*
    * USER
-   * ==========================================================
    */
 
-  const userId =
-    req.user?._id;
+  const userId = req.user?._id;
 
   if (!userId) {
     throw new OrderBuildError(
@@ -235,20 +252,12 @@ export async function buildOrderFromCart(
     );
   }
 
-  if (
-    !mongoose.Types.ObjectId.isValid(
-      userId,
-    )
-  ) {
-    throw new OrderBuildError(
-      "Invalid user id",
-    );
+  if (!mongoose.Types.ObjectId.isValid(String(userId))) {
+    throw new OrderBuildError("Invalid user id");
   }
 
-  /**
-   * ==========================================================
+  /*
    * REQUEST DATA
-   * ==========================================================
    */
 
   const {
@@ -260,96 +269,97 @@ export async function buildOrderFromCart(
     companyName,
     couponCode,
     termsAndCondition,
-  } = req.body;
+  } = req.body ?? {};
 
-  /**
-   * ==========================================================
+  /*
    * ADDRESSES
-   * ==========================================================
    */
 
   const normalizedBillingAddress =
-    normalizeAddress(
-      billingAddress,
-    );
+    normalizeAddress(billingAddress);
 
-  if (
-    !normalizedBillingAddress
-  ) {
+  if (!normalizedBillingAddress) {
     throw new OrderBuildError(
       "Billing address is required",
     );
   }
 
   const normalizedShippingAddress =
-    normalizeAddress(
-      shippingAddress,
-    ) ||
+    normalizeAddress(shippingAddress) ||
     normalizedBillingAddress;
 
-  /**
-   * ==========================================================
-   * CART
-   * ==========================================================
+  /*
+   * PRODUCTS: BUY NOW / CHECKOUT OR SAVED CART
    */
 
-  const cartItems =
-    await Cart.find({
+  let cartItems = [];
+
+  const requestHasProducts =
+    Array.isArray(req.body?.products) &&
+    req.body.products.length > 0;
+
+  if (requestHasProducts) {
+    // Use the specific products sent by the checkout screen.
+    cartItems = normalizeRequestProducts(
+      req.body.products,
+    );
+  } else {
+    // Preserve existing cart checkout behavior.
+    const savedCartItems = await Cart.find({
       userId,
     }).lean();
 
-  if (!cartItems.length) {
-    throw new OrderBuildError(
-      "Your cart is empty",
-    );
-  }
+    if (!savedCartItems.length) {
+      throw new OrderBuildError(
+        "Your cart is empty",
+      );
+    }
 
-  /**
-   * ==========================================================
-   * PRODUCTS
-   * ==========================================================
-   */
-
-  const productIds =
-    cartItems
-      .map(
-        item => item.productId,
-      )
+    cartItems = savedCartItems
+      .map((item) => ({
+        productId: item.productId,
+        quantity: item.quantity ?? 1,
+        paymentOption: item.paymentOption,
+      }))
       .filter(
-        id =>
-          id !== undefined &&
-          id !== null,
+        (item) =>
+          item.productId &&
+          mongoose.Types.ObjectId.isValid(
+            String(item.productId),
+          ),
       );
 
-  if (!productIds.length) {
-    throw new OrderBuildError(
-      "No valid products were found in your cart",
-    );
+    if (!cartItems.length) {
+      throw new OrderBuildError(
+        "No valid products were found in your cart",
+      );
+    }
   }
 
-  const products =
-    await Product.find({
-      _id: {
-        $in: productIds,
-      },
-    }).lean();
-
-  const productMap =
-    new Map(
-      products.map(product => [
-        String(product._id),
-        product,
-      ]),
-    );
-
-  /**
-   * ==========================================================
-   * GOLD RATE
-   * ==========================================================
+  /*
+   * PRODUCTS FROM DATABASE
    */
 
-  const goldRates =
-    await GoldRate.find().lean();
+  const productIds = cartItems.map(
+    (item) => item.productId,
+  );
+
+  const products = await Product.find({
+    _id: { $in: productIds },
+  }).lean();
+
+  const productMap = new Map(
+    products.map((product) => [
+      String(product._id),
+      product,
+    ]),
+  );
+
+  /*
+   * GOLD RATE
+   */
+
+  const goldRates = await GoldRate.find().lean();
 
   if (!goldRates.length) {
     throw new OrderBuildError(
@@ -357,42 +367,28 @@ export async function buildOrderFromCart(
     );
   }
 
-  const currentGoldRate =
-    goldRates[0];
+  const currentGoldRate = goldRates[0];
 
-  /**
-   * ==========================================================
+  /*
    * TOTALS
-   * ==========================================================
    */
 
   let completeCartTotal = 0;
-
   let totalProductMrp = 0;
-
   let totalProductDiscount = 0;
-
   let amountPayableNow = 0;
-
   let hasMadeToOrder = false;
 
   const orderProducts = [];
 
-  /**
-   * ==========================================================
+  /*
    * ORDER LINES
-   * ==========================================================
    */
 
-  for (
-    const cartItem of cartItems
-  ) {
-    const product =
-      productMap.get(
-        String(
-          cartItem.productId,
-        ),
-      );
+  for (const cartItem of cartItems) {
+    const product = productMap.get(
+      String(cartItem.productId),
+    );
 
     if (!product) {
       throw new OrderBuildError(
@@ -400,58 +396,42 @@ export async function buildOrderFromCart(
       );
     }
 
-    /**
-     * Quantity
+    /*
+     * QUANTITY
      */
 
-    const quantity =
-      Math.max(
-        1,
-        Math.floor(
-          toNumber(
-            cartItem.quantity,
-            1,
-          ),
-        ),
-      );
+    const quantity = Math.max(
+      1,
+      Math.floor(toNumber(cartItem.quantity, 1)),
+    );
 
-    /**
-     * Gold rate
+    /*
+     * GOLD RATE
      */
 
     const goldrate =
-      String(
-        product?.gold?.type,
-      ).toLowerCase() ===
-      "k22"
+      String(product?.gold?.type).toLowerCase() === "k22"
         ? currentGoldRate?.k22
         : currentGoldRate?.k18;
 
-    if (
-      !Number.isFinite(
-        Number(goldrate),
-      )
-    ) {
+    if (!Number.isFinite(Number(goldrate))) {
       throw new OrderBuildError(
         `Gold rate is unavailable for ${product.productName}`,
       );
     }
 
-    /**
-     * ========================================================
-     * PRICE CALCULATION
-     * ========================================================
+    /*
+     * SERVER-SIDE PRICE CALCULATION
      */
 
     let priceInfo;
 
     try {
-      priceInfo =
-        calculatePrice(
-          product.pricing,
-          product.discount,
-          Number(goldrate),
-        );
+      priceInfo = calculatePrice(
+        product.pricing,
+        product.discount,
+        Number(goldrate),
+      );
     } catch (priceErr) {
       console.error(
         "[bank-transfer] calculatePrice failed for product",
@@ -470,16 +450,11 @@ export async function buildOrderFromCart(
       discountPercentage,
       makingCharges,
       gst,
-    } =
-      priceInfo || {};
+    } = priceInfo || {};
 
     if (
-      !Number.isFinite(
-        Number(sellingPrice),
-      ) ||
-      !Number.isFinite(
-        Number(totalPrice),
-      )
+      !Number.isFinite(Number(sellingPrice)) ||
+      !Number.isFinite(Number(totalPrice))
     ) {
       console.error(
         "[bank-transfer] invalid price result for product",
@@ -492,314 +467,214 @@ export async function buildOrderFromCart(
       );
     }
 
-    /**
-     * ========================================================
+    /*
      * LINE TOTALS
-     * ========================================================
      */
 
     const lineTotal =
-      Number(sellingPrice) *
-      quantity;
+      Number(sellingPrice) * quantity;
 
     const lineMrpTotal =
-      Number(totalPrice) *
-      quantity;
+      Number(totalPrice) * quantity;
 
-    const lineDiscount =
-      Math.max(
-        0,
-        lineMrpTotal -
-          lineTotal,
-      );
+    const lineDiscount = Math.max(
+      0,
+      lineMrpTotal - lineTotal,
+    );
 
-    completeCartTotal +=
-      lineTotal;
+    completeCartTotal += lineTotal;
+    totalProductMrp += lineMrpTotal;
+    totalProductDiscount += lineDiscount;
 
-    totalProductMrp +=
-      lineMrpTotal;
-
-    totalProductDiscount +=
-      lineDiscount;
-
-    /**
-     * ========================================================
+    /*
      * ORDER TYPE
-     * ========================================================
      */
 
     const orderType =
-      product?.gold?.orderType ===
-      READY_TO_SHIP
+      product?.gold?.orderType === READY_TO_SHIP
         ? READY_TO_SHIP
         : MADE_TO_ORDER;
 
     const isMadeToOrder =
-      orderType ===
-      MADE_TO_ORDER;
+      orderType === MADE_TO_ORDER;
 
     if (isMadeToOrder) {
       hasMadeToOrder = true;
     }
 
-    /**
-     * ========================================================
+    /*
      * PAYMENT OPTION
-     * ========================================================
      */
 
-    const paymentOption =
-      normalizePaymentOption(
-        cartItem.paymentOption,
-      );
+    const paymentOption = normalizePaymentOption(
+      cartItem.paymentOption,
+    );
 
     let itemPayableNow;
 
-    /**
-     * Ready-to-ship:
-     * always 100%.
-     *
-     * Made-to-order:
-     * FULL = 100%
-     * otherwise = 50%
+    /*
+     * Ready-to-ship: 100%.
+     * Made-to-order: FULL = 100%, otherwise 50%.
      */
 
     if (
       !isMadeToOrder ||
       paymentOption === "FULL"
     ) {
-      itemPayableNow =
-        lineTotal;
+      itemPayableNow = lineTotal;
     } else {
-      itemPayableNow =
-        lineTotal / 2;
+      itemPayableNow = lineTotal / 2;
     }
 
-    itemPayableNow =
-      Math.max(
-        0,
-        Number(
-          itemPayableNow,
-        ),
-      );
+    itemPayableNow = Math.max(
+      0,
+      Number(itemPayableNow),
+    );
 
-    amountPayableNow +=
-      itemPayableNow;
+    amountPayableNow += itemPayableNow;
 
-    /**
-     * ========================================================
+    /*
      * ORDER PRODUCT
-     * ========================================================
      */
 
     orderProducts.push({
-      productId:
-        product._id,
-
-      productName:
-        product.productName,
-
+      productId: product._id,
+      productName: product.productName,
       quantity,
 
-      totalPrice:
-        lineTotal,
-
-      sellingPrice:
-        Number(
-          sellingPrice,
-        ),
+      totalPrice: lineTotal,
+      sellingPrice: Number(sellingPrice),
 
       discount:
-        Number(
-          discountPercentage,
-        ) || 0,
+        Number(discountPercentage) || 0,
 
       orderType,
 
       totalWeight:
         toNumber(
-          product?.pricing
-            ?.totalWeight
-            ?.value,
+          product?.pricing?.totalWeight?.value,
         ) * quantity,
 
       stoneCharges:
         toNumber(
-          product?.pricing
-            ?.stoneCharges
-            ?.value,
+          product?.pricing?.stoneCharges?.value,
         ) * quantity,
 
       makingCharges:
-        toNumber(
-          makingCharges,
-        ) * quantity,
+        toNumber(makingCharges) * quantity,
 
-      gst:
-        toNumber(gst) *
-        quantity,
+      gst: toNumber(gst) * quantity,
 
-      adPaymentAmount:
-        itemPayableNow,
+      adPaymentAmount: itemPayableNow,
 
-      pendingAmount:
-        Math.max(
-          0,
-          lineTotal -
-            itemPayableNow,
-        ),
+      pendingAmount: Math.max(
+        0,
+        lineTotal - itemPayableNow,
+      ),
 
-      selectedPaymentType:
-        isMadeToOrder
-          ? paymentOption ===
-            "FULL"
-            ? "FULL"
-            : "ADVANCE"
-          : "FULL",
+      selectedPaymentType: isMadeToOrder
+        ? paymentOption === "FULL"
+          ? "FULL"
+          : "ADVANCE"
+        : "FULL",
     });
   }
 
-  /**
-   * ==========================================================
+  /*
    * FINAL TOTALS
-   * ==========================================================
    */
 
-  const grandTotal =
-    Math.max(
-      0,
-      Number(
-        completeCartTotal,
-      ),
-    );
+  const grandTotal = Math.max(
+    0,
+    Number(completeCartTotal),
+  );
 
-  amountPayableNow =
-    Math.max(
-      0,
-      Number(
-        amountPayableNow,
-      ),
-    );
+  amountPayableNow = Math.max(
+    0,
+    Number(amountPayableNow),
+  );
 
-  const discount =
-    Math.max(
-      0,
-      Number(
-        totalProductDiscount,
-      ),
-    );
+  const discount = Math.max(
+    0,
+    Number(totalProductDiscount),
+  );
 
-  const pendingAmount =
-    Math.max(
-      0,
-      grandTotal -
-        amountPayableNow,
-    );
+  const pendingAmount = Math.max(
+    0,
+    grandTotal - amountPayableNow,
+  );
 
-  /**
-   * If ANY item is made-to-order,
-   * the order is treated as
-   * Made to orders.
+  /*
+   * If any item is made-to-order, treat the order
+   * as Made to orders.
    */
 
-  const orderType =
-    hasMadeToOrder
-      ? MADE_TO_ORDER
-      : READY_TO_SHIP;
+  const orderType = hasMadeToOrder
+    ? MADE_TO_ORDER
+    : READY_TO_SHIP;
 
-  /**
-   * ==========================================================
+  /*
    * RETURN ORDER FIELDS
-   * ==========================================================
    *
-   * advancePaid and paidAmount are intentionally NOT set.
-   *
-   * Bank transfer is unpaid until admin verification.
+   * Do not mark a bank transfer as paid here.
+   * Payment must be verified by the admin.
    */
 
   return {
-    products:
-      orderProducts,
-
+    products: orderProducts,
     orderType,
 
-    billingAddress:
-      normalizedBillingAddress,
-
-    shippingAddress:
-      normalizedShippingAddress,
+    billingAddress: normalizedBillingAddress,
+    shippingAddress: normalizedShippingAddress,
 
     panImage:
-      typeof panImage ===
-      "string"
+      typeof panImage === "string"
         ? panImage
         : "",
 
     panNumber:
-      typeof panNumber ===
-      "string"
+      typeof panNumber === "string"
         ? panNumber
         : "",
 
     gstIN:
-      typeof gstIN ===
-      "string"
+      typeof gstIN === "string"
         ? gstIN
         : "",
 
     companyName:
-      typeof companyName ===
-      "string"
+      typeof companyName === "string"
         ? companyName
         : "",
 
     goldRate18k:
-      Number(
-        currentGoldRate?.k18,
-      ) || 0,
+      Number(currentGoldRate?.k18) || 0,
 
     goldRate22k:
-      Number(
-        currentGoldRate?.k22,
-      ) || 0,
+      Number(currentGoldRate?.k22) || 0,
 
-    total:
-      totalProductMrp,
+    total: totalProductMrp,
+    subTotal: grandTotal,
 
-    subTotal:
-      grandTotal,
-
-    couponCode:
-      couponCode || "",
-
+    couponCode: couponCode || "",
     discount,
 
     shippingRate: 0,
 
-    gst:
-      orderProducts.reduce(
-        (sum, item) =>
-          sum +
-          toNumber(item.gst),
-        0,
-      ),
+    gst: orderProducts.reduce(
+      (sum, item) => sum + toNumber(item.gst),
+      0,
+    ),
 
     grandTotal,
-
     pendingAmount,
 
-    termsAndCondition:
-      Boolean(
-        termsAndCondition,
-      ),
+    termsAndCondition: Boolean(
+      termsAndCondition,
+    ),
 
-    /**
-     * The controller removes this from orderFields
-     * and stores it as:
-     *
-     * bankTransfer.amountExpected
-     */
-
+    // The controller should store this as
+    // bankTransfer.amountExpected.
     amountPayableNow,
   };
 }
