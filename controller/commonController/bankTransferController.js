@@ -1309,3 +1309,72 @@ export const adminRejectBankTransfer = async (
         });
     }
 };
+
+/* ============================================================
+   ADMIN - RETURN REJECTED TRANSFER TO PENDING
+   ============================================================ */
+
+/**
+ * PATCH /api/admin/bank-transfer/orders/:id/pending
+ *
+ * Allows an admin to change:
+ * REJECTED -> PENDING_VERIFICATION
+ *
+ * A verified payment cannot be downgraded.
+ */
+export const adminResetBankTransferToPending = async (
+    req,
+    res
+) => {
+    try {
+        const order = await Order.findOne({
+            _id: req.params.id,
+            "payment.method": "BANK_TRANSFER",
+            "bankTransfer.verificationStatus": "REJECTED",
+        });
+
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message:
+                    "Only a rejected bank transfer can be returned to pending verification.",
+            });
+        }
+
+        // Reset the verification decision.
+        order.bankTransfer.verificationStatus =
+            "PENDING_VERIFICATION";
+
+        order.bankTransfer.rejectionReason = undefined;
+        order.bankTransfer.verifiedBy = undefined;
+        order.bankTransfer.verifiedAt = undefined;
+        order.bankTransfer.amountReceived = undefined;
+
+        await order.save();
+
+        console.log(
+            "[bank-transfer] Payment returned to PENDING_VERIFICATION:",
+            String(order._id)
+        );
+
+        return res.json({
+            success: true,
+            message:
+                "Bank transfer returned to pending verification.",
+            order,
+        });
+    } catch (error) {
+        console.error(
+            "[bank-transfer] adminResetBankTransferToPending:",
+            error
+        );
+
+        console.error(error?.stack);
+
+        return res.status(500).json({
+            success: false,
+            message: "Server error",
+        });
+    }
+};
+

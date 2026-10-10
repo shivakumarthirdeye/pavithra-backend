@@ -478,32 +478,82 @@ export const placeOrder = async (req, res, next) => {
 
 // user get orders
 export const getAllorder = async (req, res, next) => {
-    const userId = req.user._id;
+    const userId = req.user?._id;
+
+    if (!userId) {
+        return next(new CustomError("User not found", 401));
+    }
 
     try {
-        let { page = 1, size = 10, sort = "newest" } = req.query;
-        page = Math.max(1, parseInt(page, 10));
-        size = Math.max(1, Math.min(parseInt(size, 10), 100));
+        const page = Math.max(
+            1,
+            parseInt(req.query.page, 10) || 1
+        );
 
-        const sortCriteria = sort.toLowerCase() === "oldest" ? { createdAt: 1 } : { createdAt: -1 };
+        const size = Math.max(
+            1,
+            Math.min(parseInt(req.query.size, 10) || 10, 100)
+        );
 
-        const filter = { userId, status: "CHARGED" };
-        // const filter = { userId };
+        const sort = String(
+            req.query.sort || "newest"
+        ).toLowerCase();
+
+        const sortCriteria =
+            sort === "oldest"
+                ? { createdAt: 1 }
+                : { createdAt: -1 };
+
+        const filter = {
+            userId,
+            $or: [
+                { status: "CHARGED" },
+                {
+                    status: "PENDING",
+                    "payment.method": "BANK_TRANSFER",
+                    "bankTransfer.verificationStatus": {
+                        $in: [
+                            "PENDING_VERIFICATION",
+                            "VERIFIED",
+                        ],
+                    },
+                },
+            ],
+        };
+
         const totalOrders = await Order.countDocuments(filter);
 
-        const orders = await Order.find(filter).select("_id status grandTotal total discount createdAt").select("products.orderType products.productId")
-        .populate("products.productId", "productName featurerdImage").sort(sortCriteria).skip((page - 1) * size).limit(size).lean();
+        const orders = await Order.find(filter)
+            .select(
+                "_id status grandTotal total discount createdAt products payment bankTransfer orderType isMutlipleOrder pendingAmount advancePaid paidAmount"
+            )
+            .populate(
+                "products.productId",
+                "productName featurerdImage"
+            )
+            .sort(sortCriteria)
+            .skip((page - 1) * size)
+            .limit(size)
+            .lean();
 
         const totalPages = Math.ceil(totalOrders / size);
-        const pageOrders = orders.length;
-        const isFirst = page === 1;
-        const isLast = page === totalPages || totalPages === 0;
-        const hasNext = page < totalPages;
-        const hasPrevious = page > 1;
 
-        return sendResponse(res, 200, { orders, totalOrders, totalPages, pageOrders, isFirst, isLast, hasNext, hasPrevious });
+        return sendResponse(res, 200, {
+            orders,
+            totalOrders,
+            totalPages,
+            pageOrders: orders.length,
+            isFirst: page === 1,
+            isLast: page >= totalPages || totalPages === 0,
+            hasNext: page < totalPages,
+            hasPrevious: page > 1,
+        });
     } catch (err) {
-        return next(new CustomError("Failed to fetch orders", 500));
+        console.error("[getAllorder] Failed to fetch orders:", err);
+
+        return next(
+            new CustomError("Failed to fetch orders", 500)
+        );
     }
 };
 
