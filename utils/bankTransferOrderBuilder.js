@@ -1,4 +1,3 @@
-
 // utils/bankTransferOrderBuilder.js
 
 import mongoose from "mongoose";
@@ -310,8 +309,23 @@ export async function buildOrderFromCart(req) {
     }).lean();
 
     if (!savedCartItems.length) {
+      // TEMP DEBUG (remove after testing): shows what the request
+      // contained when the saved-cart fallback was used.
+      console.warn(
+        "[bank-transfer] Saved-cart fallback used and cart is empty.",
+        {
+          userId: String(userId),
+          bodyKeys: Object.keys(req.body ?? {}),
+          productsType: typeof req.body?.products,
+          productsIsArray: Array.isArray(req.body?.products),
+          productsLength: Array.isArray(req.body?.products)
+            ? req.body.products.length
+            : null,
+        },
+      );
+
       throw new OrderBuildError(
-        "Your cart is empty",
+        "Your cart is empty (v2)",
       );
     }
 
