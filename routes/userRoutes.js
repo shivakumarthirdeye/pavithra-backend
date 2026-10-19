@@ -15,6 +15,7 @@ import { getGoldRate } from "../controller/userController/goldRateController.js"
 import { putPreSignedUrl, deleteProfileImage } from "../config/s3.js";
 import { upload } from "../controller/commonController/uploadFile.js";
 import { getTermsAndCondition } from "../controller/adminController/termsAndConditionController.js";
+import { getMyNotifications, markNotificationRead, markAllNotificationsRead } from "../controller/userController/userNotificationController.js";
 
 const router = Router();
 
@@ -111,5 +112,10 @@ router.get('/getTermsAndCondition', getTermsAndCondition)
 
 //Pincode validation sequel api
 router.post("/create-pincode-validation",getPincodeValidation)
+
+//User notifications (customer app)
+router.get('/notifications',isUser,getMyNotifications)
+router.patch('/notifications/read-all',isUser,markAllNotificationsRead)
+router.patch('/notifications/:id/read',isUser,markNotificationRead)
 
 export default router

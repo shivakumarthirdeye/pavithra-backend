@@ -4,6 +4,7 @@ import Review from "../../models/commonModel/reviewsModel.js";
 import CustomError from "../../utils/customError.js";
 import sendResponse from "../../utils/sendResponse.js";
 import { FLOW, MTO_ALL, latestName, isMtoOnlyStatus, expandStatusFilter } from '../../utils/madeToOrderStatus.js';
+import { notifyOrderEvent, notificationTypeForStatus } from "../../services/userNotificationService.js";
 
 
 export const getOrderStatistics = async (req, res, next) => {
@@ -698,6 +699,16 @@ export const updateOrderStatus = async (req, res, next) => {
             return next(new CustomError("Order not found", 404));
         }
 
+        // ---- customer notification: did any matching product really change? ----
+        const matching = order.products.filter((p) => p.orderType === orderType);
+        const statusChanged = matching.some(
+            (p) => p.status?.[p.status.length - 1]?.name !== status
+        );
+        const productLabel =
+            matching.length > 1
+                ? `${matching[0].productName} +${matching.length - 1} more`
+                : matching[0]?.productName;
+
         const updatedProducts = order.products.map((product) => {
             if (product.orderType !== orderType) return product;
 
@@ -749,6 +760,21 @@ export const updateOrderStatus = async (req, res, next) => {
 
         order.products = updatedProducts;
         await order.save();
+
+        // ---- notify the customer ----
+        // Fire-and-forget inside its own try/catch: the admin's response never
+        // waits on, or fails because of, a customer notification.
+        try {
+            const notificationType = notificationTypeForStatus(status, orderType);
+
+            if (statusChanged && notificationType) {
+                notifyOrderEvent(notificationType, order, { product: productLabel }).catch(
+                    (e) => console.error("[user-notification] unexpected:", e?.message)
+                );
+            }
+        } catch (notifyErr) {
+            console.error("[user-notification] skipped:", notifyErr?.message);
+        }
 
         return sendResponse(res, 200, { message: "Status updated", order });
     } catch (err) {
