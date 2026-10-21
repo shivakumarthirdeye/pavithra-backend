@@ -37,8 +37,14 @@ const orderSchema = new Schema({
         default: 'PENDING',
         required: true,
     },
-    panImage: { type: String },
-    panNumber: { type: String },
+   panImage: { type: String },
+panNumber: { type: String },
+
+// International checkout driving licence details
+dlImage: { type: String },
+dlNumber: { type: String },
+dlFileName: { type: String },
+dlFileType: { type: String },
     gstIN: { type: String },
     companyName: { type: String },
     products: [

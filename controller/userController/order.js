@@ -206,9 +206,17 @@ export const handlePaymentResponse = async (req, res, next) => {
 
         if (!pendingOrder) return next(new CustomError("Pending order not found", 404));
 
-        if (!pendingOrder.panImage || !pendingOrder.panNumber) {
-            return next(new CustomError('pan details is required', 400))
-        }
+     const hasPanDetails =
+    Boolean(pendingOrder.panImage && pendingOrder.panNumber);
+
+const hasDlDetails =
+    Boolean(pendingOrder.dlImage && pendingOrder.dlNumber);
+
+if (!hasPanDetails && !hasDlDetails) {
+    return next(
+        new CustomError('PAN or driving licence details are required', 400)
+    );
+}
 
         // 🚀 Only proceed with Sequel + order update if CHARGED
         if (orderStatus === "CHARGED") {
@@ -348,9 +356,14 @@ export const placeOrder = async (req, res, next) => {
     try {
         const { billingAddress, couponCode, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, paidAmount, payment } = req.body;
 
-        if (!panImage || !panNumber) {
-            return next(new CustomError('pan details is required', 400))
-        }
+     const hasPanDetails = Boolean(panImage && panNumber);
+const hasDlDetails = Boolean(req.body.dlImage && req.body.dlNumber);
+
+if (!hasPanDetails && !hasDlDetails) {
+    return next(
+        new CustomError('PAN or driving licence details are required', 400)
+    );
+}
 
         const existingOrder = await Order.findOne({ payment: { id: razorpay_payment_id } });
         if (existingOrder) {
