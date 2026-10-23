@@ -1,4 +1,3 @@
-// utils/bankTransferOrderBuilder.js
 
 import mongoose from "mongoose";
 
@@ -39,8 +38,41 @@ const READY_TO_SHIP = "Ready to ship orders";
 
 const toNumber = (value, fallback = 0) => {
   const number = Number(value);
-
   return Number.isFinite(number) ? number : fallback;
+};
+
+/*
+ * ============================================================
+ * PRODUCT ID HELPER
+ * Product catalog IDs are Numbers, not MongoDB ObjectIds.
+ * ============================================================
+ */
+
+const normalizeProductId = (value, position) => {
+  const rawValue =
+    value !== null && typeof value === "object"
+      ? value._id ?? value.productId ?? value.id ?? value.$oid
+      : value;
+
+  if (
+    rawValue === null ||
+    rawValue === undefined ||
+    String(rawValue).trim() === ""
+  ) {
+    throw new OrderBuildError(
+      `Invalid product ID at position ${position}`,
+    );
+  }
+
+  const productId = Number(rawValue);
+
+  if (!Number.isSafeInteger(productId) || productId <= 0) {
+    throw new OrderBuildError(
+      `Invalid product ID at position ${position}`,
+    );
+  }
+
+  return productId;
 };
 
 /*
@@ -55,12 +87,7 @@ const normalizePaymentOption = (value) => {
     .toUpperCase();
 
   if (
-    [
-      "FULL",
-      "FULL_PAYMENT",
-      "FULLPAYMENT",
-      "100%",
-    ].includes(option)
+    ["FULL", "FULL_PAYMENT", "FULLPAYMENT", "100%"].includes(option)
   ) {
     return "FULL";
   }
@@ -87,7 +114,6 @@ const normalizePaymentOption = (value) => {
 
 const toPincode = (value) => {
   const digits = String(value ?? "").replace(/\D/g, "");
-
   return digits ? Number(digits) : undefined;
 };
 
@@ -120,18 +146,10 @@ const normalizeAddress = (address) => {
 /*
  * ============================================================
  * NORMALIZE REQUEST PRODUCTS
+ *
+ * Supports checkout products and numeric catalog IDs.
+ * Client-supplied prices are ignored.
  * ============================================================
- *
- * Supports product IDs supplied by checkout, including:
- *
- * {
- *   productId: "...",
- *   quantity: 1,
- *   paymentOption: "ADVANCE"
- * }
- *
- * Client-provided prices are deliberately ignored.
- * Actual prices are calculated from database product records.
  */
 
 const normalizeRequestProducts = (products) => {
@@ -148,27 +166,25 @@ const normalizeRequestProducts = (products) => {
   }
 
   const normalizedProducts = products.map((item, index) => {
-    if (!item || typeof item !== "object") {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new OrderBuildError(
         `Invalid product at position ${index + 1}`,
       );
     }
 
-    // Support common checkout payload shapes.
+    // Support the checkout payload shapes used by the app.
     const rawProductId =
       item.productId ??
       item.product?._id ??
-      item._id ??
-      item.product?.productId;
+      item.product?.productId ??
+      item.product?.id ??
+      item.product_id ??
+      item._id;
 
-    if (
-      !rawProductId ||
-      !mongoose.Types.ObjectId.isValid(String(rawProductId))
-    ) {
-      throw new OrderBuildError(
-        `Invalid product ID at position ${index + 1}`,
-      );
-    }
+    const productId = normalizeProductId(
+      rawProductId,
+      index + 1,
+    );
 
     const rawQuantity = Number(item.quantity ?? 1);
 
@@ -183,15 +199,13 @@ const normalizeRequestProducts = (products) => {
     }
 
     return {
-      productId: new mongoose.Types.ObjectId(
-        String(rawProductId),
-      ),
+      productId,
       quantity: rawQuantity,
       paymentOption: item.paymentOption,
     };
   });
 
-  // Combine duplicate product IDs without trusting client prices.
+  // Combine duplicate numeric product IDs.
   const combined = new Map();
 
   for (const item of normalizedProducts) {
@@ -211,10 +225,7 @@ const normalizeRequestProducts = (products) => {
       existing.quantity = combinedQuantity;
 
       // Preserve the existing payment option when duplicates differ.
-      if (
-        !existing.paymentOption &&
-        item.paymentOption
-      ) {
+      if (!existing.paymentOption && item.paymentOption) {
         existing.paymentOption = item.paymentOption;
       }
     } else {
@@ -228,14 +239,13 @@ const normalizeRequestProducts = (products) => {
 /*
  * ============================================================
  * BUILD ORDER
- * ============================================================
  *
  * Product source priority:
- *
  * 1. req.body.products, when checkout sends products.
  * 2. The user's saved cart, when no products were supplied.
  *
- * The server always loads product records and calculates prices.
+ * The server loads products and calculates prices.
+ * ============================================================
  */
 
 export async function buildOrderFromCart(req) {
@@ -251,6 +261,8 @@ export async function buildOrderFromCart(req) {
     );
   }
 
+  // User IDs are ObjectIds. This validation does not apply to
+  // numeric catalog product IDs.
   if (!mongoose.Types.ObjectId.isValid(String(userId))) {
     throw new OrderBuildError("Invalid user id");
   }
@@ -298,19 +310,17 @@ export async function buildOrderFromCart(req) {
     req.body.products.length > 0;
 
   if (requestHasProducts) {
-    // Use the specific products sent by the checkout screen.
+    // Use the products sent by the checkout screen.
     cartItems = normalizeRequestProducts(
       req.body.products,
     );
   } else {
-    // Preserve existing cart checkout behavior.
+    // Preserve existing saved-cart checkout behavior.
     const savedCartItems = await Cart.find({
       userId,
     }).lean();
 
     if (!savedCartItems.length) {
-      // TEMP DEBUG (remove after testing): shows what the request
-      // contained when the saved-cart fallback was used.
       console.warn(
         "[bank-transfer] Saved-cart fallback used and cart is empty.",
         {
@@ -324,34 +334,71 @@ export async function buildOrderFromCart(req) {
         },
       );
 
-      throw new OrderBuildError(
-        "Your cart is empty (v2)",
-      );
+      throw new OrderBuildError("Your cart is empty");
     }
 
-    cartItems = savedCartItems
-      .map((item) => ({
-        productId: item.productId,
-        quantity: item.quantity ?? 1,
-        paymentOption: item.paymentOption,
-      }))
-      .filter(
-        (item) =>
-          item.productId &&
-          mongoose.Types.ObjectId.isValid(
-            String(item.productId),
-          ),
-      );
+    // Cart productId is numeric in cartModel.js.
+    cartItems = savedCartItems.map((item, index) => ({
+      productId: normalizeProductId(
+        item.productId,
+        index + 1,
+      ),
+      quantity: Number(item.quantity ?? 1),
+      paymentOption: item.paymentOption,
+    }));
 
-    if (!cartItems.length) {
-      throw new OrderBuildError(
-        "No valid products were found in your cart",
-      );
+    // Apply the same quantity limits to saved-cart checkout.
+    for (const item of cartItems) {
+      if (
+        !Number.isInteger(item.quantity) ||
+        item.quantity < 1 ||
+        item.quantity > 100
+      ) {
+        throw new OrderBuildError(
+          `Invalid quantity for product ${item.productId}`,
+        );
+      }
     }
+
+    // Merge duplicate products in the saved cart too.
+    const combined = new Map();
+
+    for (const item of cartItems) {
+      const key = String(item.productId);
+      const existing = combined.get(key);
+
+      if (existing) {
+        const quantity = existing.quantity + item.quantity;
+
+        if (quantity > 100) {
+          throw new OrderBuildError(
+            `Maximum quantity for product ${key} is 100`,
+          );
+        }
+
+        existing.quantity = quantity;
+
+        if (!existing.paymentOption && item.paymentOption) {
+          existing.paymentOption = item.paymentOption;
+        }
+      } else {
+        combined.set(key, { ...item });
+      }
+    }
+
+    cartItems = Array.from(combined.values());
+  }
+
+  if (!cartItems.length) {
+    throw new OrderBuildError(
+      "No valid products were found in your cart",
+    );
   }
 
   /*
    * PRODUCTS FROM DATABASE
+   *
+   * Product._id is a Number, so query with numeric IDs.
    */
 
   const productIds = cartItems.map(
@@ -414,10 +461,7 @@ export async function buildOrderFromCart(req) {
      * QUANTITY
      */
 
-    const quantity = Math.max(
-      1,
-      Math.floor(toNumber(cartItem.quantity, 1)),
-    );
+    const quantity = cartItem.quantity;
 
     /*
      * GOLD RATE
@@ -471,7 +515,7 @@ export async function buildOrderFromCart(req) {
       !Number.isFinite(Number(totalPrice))
     ) {
       console.error(
-        "[bank-transfer] invalid price result for product",
+        "[bank-transfer] Invalid price result for product",
         product._id,
         priceInfo,
       );
@@ -485,11 +529,8 @@ export async function buildOrderFromCart(req) {
      * LINE TOTALS
      */
 
-    const lineTotal =
-      Number(sellingPrice) * quantity;
-
-    const lineMrpTotal =
-      Number(totalPrice) * quantity;
+    const lineTotal = Number(sellingPrice) * quantity;
+    const lineMrpTotal = Number(totalPrice) * quantity;
 
     const lineDiscount = Math.max(
       0,
@@ -526,11 +567,8 @@ export async function buildOrderFromCart(req) {
 
     let itemPayableNow;
 
-    /*
-     * Ready-to-ship: 100%.
-     * Made-to-order: FULL = 100%, otherwise 50%.
-     */
-
+    // Ready-to-ship: 100%.
+    // Made-to-order: FULL = 100%, otherwise 50%.
     if (
       !isMadeToOrder ||
       paymentOption === "FULL"
@@ -549,6 +587,8 @@ export async function buildOrderFromCart(req) {
 
     /*
      * ORDER PRODUCT
+     *
+     * Keep productId numeric to match orderModel.js.
      */
 
     orderProducts.push({
@@ -559,20 +599,17 @@ export async function buildOrderFromCart(req) {
       totalPrice: lineTotal,
       sellingPrice: Number(sellingPrice),
 
-      discount:
-        Number(discountPercentage) || 0,
+      discount: Number(discountPercentage) || 0,
 
       orderType,
 
       totalWeight:
-        toNumber(
-          product?.pricing?.totalWeight?.value,
-        ) * quantity,
+        toNumber(product?.pricing?.totalWeight?.value) *
+        quantity,
 
       stoneCharges:
-        toNumber(
-          product?.pricing?.stoneCharges?.value,
-        ) * quantity,
+        toNumber(product?.pricing?.stoneCharges?.value) *
+        quantity,
 
       makingCharges:
         toNumber(makingCharges) * quantity,
@@ -661,11 +698,8 @@ export async function buildOrderFromCart(req) {
         ? companyName
         : "",
 
-    goldRate18k:
-      Number(currentGoldRate?.k18) || 0,
-
-    goldRate22k:
-      Number(currentGoldRate?.k22) || 0,
+    goldRate18k: Number(currentGoldRate?.k18) || 0,
+    goldRate22k: Number(currentGoldRate?.k22) || 0,
 
     total: totalProductMrp,
     subTotal: grandTotal,
@@ -683,12 +717,9 @@ export async function buildOrderFromCart(req) {
     grandTotal,
     pendingAmount,
 
-    termsAndCondition: Boolean(
-      termsAndCondition,
-    ),
+    termsAndCondition: Boolean(termsAndCondition),
 
-    // The controller should store this as
-    // bankTransfer.amountExpected.
+    // Store this as bankTransfer.amountExpected in the controller.
     amountPayableNow,
   };
 }
