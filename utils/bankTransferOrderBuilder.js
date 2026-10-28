@@ -271,16 +271,20 @@ export async function buildOrderFromCart(req) {
    * REQUEST DATA
    */
 
-  const {
-    billingAddress,
-    shippingAddress,
-    panImage,
-    panNumber,
-    gstIN,
-    companyName,
-    couponCode,
-    termsAndCondition,
-  } = req.body ?? {};
+const {
+  billingAddress,
+  shippingAddress,
+  panImage,
+  panNumber,
+  dlImage,
+  dlNumber,
+  dlFileName,
+  dlFileType,
+  gstIN,
+  companyName,
+  couponCode,
+  termsAndCondition,
+} = req.body ?? {};
 
   /*
    * ADDRESSES
@@ -678,15 +682,34 @@ export async function buildOrderFromCart(req) {
     billingAddress: normalizedBillingAddress,
     shippingAddress: normalizedShippingAddress,
 
-    panImage:
-      typeof panImage === "string"
-        ? panImage
-        : "",
+panImage:
+  typeof panImage === "string"
+    ? panImage
+    : "",
 
-    panNumber:
-      typeof panNumber === "string"
-        ? panNumber
-        : "",
+panNumber:
+  typeof panNumber === "string"
+    ? panNumber
+    : "",
+
+dlImage:
+  typeof dlImage === "string"
+    ? dlImage
+    : "",
+
+dlNumber:
+  typeof dlNumber === "string"
+    ? dlNumber
+    : "",
+    dlFileName:
+  typeof dlFileName === "string"
+    ? dlFileName
+    : "",
+
+dlFileType:
+  typeof dlFileType === "string"
+    ? dlFileType
+    : "",
 
     gstIN:
       typeof gstIN === "string"

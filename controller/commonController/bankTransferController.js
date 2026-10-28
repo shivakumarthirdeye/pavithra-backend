@@ -91,11 +91,13 @@ const saveCheckoutDetailsToUser = async ({
     shippingAddress,
     panNumber,
     panImage,
+    dlNumber,
+    dlImage,
 }) => {
     try {
-        const user = await User.findById(userId).select(
-            "billingAddress shippingAddress panNumber panImage"
-        );
+      const user = await User.findById(userId).select(
+    "billingAddress shippingAddress panNumber panImage dlNumber dlImage"
+);
 
         if (!user) {
             console.warn(
@@ -140,17 +142,30 @@ const saveCheckoutDetailsToUser = async ({
             push.shippingAddress = shippingAddress;
         }
 
-        /* --------------------------------------------------------
-           PAN
-        -------------------------------------------------------- */
 
-        if (panNumber) {
-            set.panNumber = panNumber;
-        }
+/* --------------------------------------------------------
+   PAN
+-------------------------------------------------------- */
 
-        if (panImage) {
-            set.panImage = panImage;
-        }
+if (panNumber) {
+    set.panNumber = panNumber;
+}
+
+if (panImage) {
+    set.panImage = panImage;
+}
+
+/* --------------------------------------------------------
+   DRIVING LICENCE
+-------------------------------------------------------- */
+
+if (dlNumber) {
+    set.dlNumber = dlNumber;
+}
+
+if (dlImage) {
+    set.dlImage = dlImage;
+}
 
         /* --------------------------------------------------------
            UPDATE
@@ -183,6 +198,7 @@ const saveCheckoutDetailsToUser = async ({
         console.error(error?.stack);
     }
 };
+
 
 /* ============================================================
    BANK DETAILS
@@ -520,6 +536,9 @@ console.log('[bank-transfer] Incoming order payload:', {
 
                 panImage:
                     orderFields.panImage,
+
+                    dlNumber: orderFields.dlNumber,
+dlImage: orderFields.dlImage,
             });
         }
 

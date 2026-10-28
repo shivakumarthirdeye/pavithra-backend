@@ -23,8 +23,14 @@ const userSchema = new mongoose.Schema({
     billingAddress: [addressSchema],
     shippingAddress: [addressSchema],
     profileImg: { type: String },
-    panImage: { type: String },
-    panNumber: { type: String },
+panImage: { type: String },
+panNumber: { type: String },
+
+// International customer driving licence details
+dlImage: { type: String },
+dlNumber: { type: String },
+dlFileName: { type: String },
+dlFileType: { type: String },
     status: {
         type: String,
         default: "ACTIVE",

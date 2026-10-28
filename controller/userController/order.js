@@ -151,7 +151,10 @@ export const saveOrderDraft = async (req, res, next) => {
                 $set: {
                     panImage,
                     panNumber,
-
+                    dlImage: req.body.dlImage,
+                    dlNumber: req.body.dlNumber,
+                    dlFileName: req.body.dlFileName,
+                    dlFileType: req.body.dlFileType,
                 }
             },
 
@@ -448,11 +451,14 @@ if (!hasPanDetails && !hasDlDetails) {
                             billingAddress,
                             shippingAddress
                         },
-                        $set: {
-                            panImage,
-                            panNumber,
-
-                        }
+$set: {
+    panImage,
+    panNumber,
+    dlImage: req.body.dlImage,
+    dlNumber: req.body.dlNumber,
+    dlFileName: req.body.dlFileName,
+    dlFileType: req.body.dlFileType,
+}
                     },
 
                     { new: true }
