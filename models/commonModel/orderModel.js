@@ -209,30 +209,97 @@ dlFileType: { type: String },
     },
 
     // CHANGE: new optional block, only present on bank-transfer orders
-    bankTransfer: {
-        verificationStatus: {
-            type: String,
-            enum: ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED']
-        },
-        amountExpected: { type: Number },
-        amountReceived: { type: Number },
-        receiptUrl: { type: String },
-        referenceNumber: { type: String },
-        remarks: { type: String },
-        submittedAt: { type: Date },
-        verifiedBy: { type: Schema.Types.ObjectId },
-        verifiedAt: { type: Date },
-        rejectionReason: { type: String },
-        history: [
-            {
-                receiptUrl: String,
-                referenceNumber: String,
-                submittedAt: Date,
-                rejectionReason: String
-            }
-        ]
-    }
+// Bank transfer details
+bankTransfer: {
+    verificationStatus: {
+        type: String,
+        enum: ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED']
+    },
 
+    // Currency in which the customer makes the transfer
+    currency: {
+        type: String,
+        default: 'INR'
+    },
+
+    // Expected amount in the selected transfer currency (INR, USD, etc.)
+    amountExpected: {
+        type: Number
+    },
+
+    // Original expected order payment amount in INR
+    amountExpectedINR: {
+        type: Number
+    },
+
+    // Exchange rate used when calculating the transfer amount
+    exchangeRate: {
+        type: Number
+    },
+
+    // Date and time when the exchange rate was recorded
+    exchangeRateDate: {
+        type: Date
+    },
+
+    // Actual amount received in the transfer currency
+    amountReceived: {
+        type: Number
+    },
+
+    // INR equivalent of the amount received
+    amountReceivedINR: {
+        type: Number
+    },
+
+    receiptUrl: {
+        type: String
+    },
+
+    referenceNumber: {
+        type: String
+    },
+
+    remarks: {
+        type: String
+    },
+
+    submittedAt: {
+        type: Date
+    },
+
+    verifiedBy: {
+        type: Schema.Types.ObjectId
+    },
+
+    verifiedAt: {
+        type: Date
+    },
+
+    rejectionReason: {
+        type: String
+    },
+
+    history: [
+        {
+            receiptUrl: {
+                type: String
+            },
+
+            referenceNumber: {
+                type: String
+            },
+
+            submittedAt: {
+                type: Date
+            },
+
+            rejectionReason: {
+                type: String
+            }
+        }
+    ]
+}
 }, { timestamps: true })
 
 
