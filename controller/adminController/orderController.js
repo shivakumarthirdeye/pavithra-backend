@@ -78,8 +78,6 @@ export const getOrderStatistics = async (req, res, next) => {
 };
 
 export const getAllOrder = async (req, res, next) => {
-    console.log('res====', res);
-
     try {
         const page = parseInt(req.query.page) || 1;
         const limit = parseInt(req.query.limit) || 10;
@@ -87,9 +85,7 @@ export const getAllOrder = async (req, res, next) => {
         const status = req.query.status || "";
         const sortBy = req.query.sortBy || "createdAt";
         const order = req.query.order === "asc" ? 1 : -1;
-        // const orderType = req.query.orderType || "";
         const filter = req.query.filter || ""
-        // const isMutlipleOrder = req.query.isMutlipleOrder
         const isMutlipleOrder = req.query.isMutlipleOrder?.toLowerCase() === 'true';
 
 
@@ -118,17 +114,9 @@ export const getAllOrder = async (req, res, next) => {
 
         const startDate = isValidDate(req.query.startDate) ? new Date(req.query.startDate) : null;
         const endDate = isValidDate(req.query.endDate) ? new Date(req.query.endDate) : null;
-        // matchConditions.status = { $in: ["PENDING", "CHARGED"] };
 
         // Initialize dynamic match conditions
         const matchConditions = { isTrashed: false, isMutlipleOrder };
-        // if (orderType) matchConditions.orderType = orderType;
-        // if (status) {
-        //     const statusArray = status.split(",");
-        //     matchConditions["products"] = {
-        //         $elemMatch: { "status.name": { $in: statusArray } }
-        //     };
-        // }
 
         if (startDate && endDate) {
             matchConditions.createdAt = { $gte: startDate, $lte: endDate };
@@ -157,7 +145,6 @@ export const getAllOrder = async (req, res, next) => {
             },
 
             // Match only the documents where the last status matches filter
-                    // Match only the documents where the last status matches filter
             ...(status
                 ? [{
                     $match: {
@@ -201,6 +188,7 @@ export const getAllOrder = async (req, res, next) => {
                     advancePaid: 1,
                     orderType: 1,
                     payment: 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW: needed for "Bank Transfer" label
                     "customer.firstName": 1,
                     "customer.lastName": 1,
                     "customer.email": 1,
@@ -209,8 +197,6 @@ export const getAllOrder = async (req, res, next) => {
                     status: "$status"
                 }
             },
-
-            // Optional: re-group by order if needed
 
             // Sort
             { $sort: { [sortBy]: order } },
@@ -344,6 +330,7 @@ export const getAllOrderWithMultipleProducts = async (req, res, next) => {
                     "orderType": 1,
                     "createdAt": 1,
                     "payment": 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW
                     "grandTotal": 1,
                     "advancePaid": 1
                 }
@@ -378,10 +365,10 @@ export const getAllOrderExport = async (req, res, next) => {
         const data = await Order.aggregate([
             { $match: matchConditions },
 
-            // 🔹 Sort by newest first
+            // Sort by newest first
             { $sort: { createdAt: -1 } },
 
-            // 🔹 Lookup User details
+            // Lookup User details
             {
                 $lookup: {
                     from: "users",
@@ -397,7 +384,7 @@ export const getAllOrderExport = async (req, res, next) => {
                 }
             },
 
-            // 🔹 Lookup Product details
+            // Lookup Product details
             {
                 $lookup: {
                     from: "products",
@@ -407,7 +394,7 @@ export const getAllOrderExport = async (req, res, next) => {
                 }
             },
 
-            // 🔹 Only return necessary fields
+            // Only return necessary fields
             {
                 $project: {
                     "customer.firstName": 1,
@@ -418,6 +405,7 @@ export const getAllOrderExport = async (req, res, next) => {
                     "status": { $arrayElemAt: ["$products.status", -1] },
                     "createdAt": 1,
                     "payment": 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW
                     "grandTotal": 1,
                     "advancePaid": 1,
                 }
@@ -449,21 +437,6 @@ export const getorderDetails = async (req, res, next) => {
         return next(new CustomError("Failed to fetch order details", 500));
     }
 };
-
-// Alert >> Use only if you're damn sure you want to delete all orders
-// export const hardDeleteAllOrders = async (req, res, next) => {
-//     try {
-//         const result = await Order.deleteMany({});
-
-//         return sendResponse(res, 200, {
-//             message: `${result.deletedCount} orders permanently deleted.`
-//         });
-//     } catch (err) {
-//         console.error("Hard delete failed:", err);
-//         return next(new CustomError("Failed to hard delete orders", 500));
-//     }
-// };
-
 
 
 export const trashOrder = async (req, res, next) => {
@@ -506,8 +479,6 @@ export const getAllTrashedOrder = async (req, res, next) => {
         const status = req.query.status || "";
         const sortBy = req.query.sortBy || "createdAt";
         const order = req.query.order === "asc" ? 1 : -1;
-        // const orderType = req.query.orderType || "";
-
 
         // Function to check if a date is valid
         const isValidDate = (date) => !isNaN(new Date(date).getTime());
@@ -518,8 +489,6 @@ export const getAllTrashedOrder = async (req, res, next) => {
 
         // Initialize dynamic match conditions
         const matchConditions = { isTrashed: true };
-        // if (orderType) matchConditions.orderType = orderType;
-        // if (search) matchConditions._id = parseInt(search);;
         if (status) matchConditions.status = status;
 
         if (startDate && endDate) {
@@ -533,7 +502,7 @@ export const getAllTrashedOrder = async (req, res, next) => {
         const data = await Order.aggregate([
             { $match: matchConditions },
 
-            // 🔹 Lookup User details (Only fetch name & email)
+            // Lookup User details (Only fetch name & email)
             {
                 $lookup: {
                     from: "users",  // Ensure collection name is lowercase
@@ -549,7 +518,7 @@ export const getAllTrashedOrder = async (req, res, next) => {
                 }
             },
 
-            // 🔹 Lookup Product details (Only fetch product name)
+            // Lookup Product details (Only fetch product name)
             {
                 $lookup: {
                     from: "products",  // Ensure collection name is lowercase
@@ -566,20 +535,20 @@ export const getAllTrashedOrder = async (req, res, next) => {
                     }
                 }]
                 : []),
-            // 🔹 Project only necessary fields
+            // Project only necessary fields
             {
                 $project: {
                     "customer.firstName": 1,
                     "customer.lastName": 1,
                     "customer.email": 1,
-                    "productDetails.productName": 1,  // Assuming Product has a `name` field
+                    "productDetails.productName": 1,
                     "orderType": 1,
                     "status": 1,
                     "createdAt": 1,
                     "payment": 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW
                     "grandTotal": 1,
                     "advancePaid": 1,
-
                 }
             },
 
@@ -604,86 +573,6 @@ export const getAllTrashedOrder = async (req, res, next) => {
 };
 
 
-// export const updateOrderStatus = async (req, res, next) => {
-//     const { id } = req.params;
-//     const { status, orderType } = req.body;  // status should be a valid enum value
-
-//     try {
-
-
-//         let data = await Order.findById(id);
-
-//         let products = data.products;
-//         let updatedProduct = products.map((product) => {
-//             if (product.orderType !== orderType) {
-//                 return product
-//             } else if (product.orderType === orderType) {
-//                 let productClone = product;
-//                 if (productClone.status > 0) {
-//                     productClone.status.push({
-//                         name: status,
-//                         date: Date.now()
-//                     })
-//                 } else {
-//                     productClone.status = [
-//                         {
-//                             name: status,
-//                             date: Date.now()
-//                         }
-//                     ]
-//                 }
-
-//                 return productClone
-//             }
-//         })
-
-//         data.products = updatedProduct;
-//         data.save();
-
-
-//         if (!data) {
-//             return next(new CustomError("Order not found", 404));
-//         }
-
-//         return sendResponse(res, 200, { message: "Updated successfully", data });
-
-//     } catch (err) {
-//         console.error(err);
-//         return next(new CustomError("An error occurred while updating the order", 500));
-//     }
-// };
-
-
-
-// export const updatePendingPrice = async (req, res, next) => {
-//     const { id } = req.params
-//     const { weigthStatus, extraWeight, pendingAmount, customerNote } = req.body
-//     try {
-
-//         const order = await Order.findById(id)
-
-
-
-//         const data = await Order.findByIdAndUpdate(id, {
-//             $set: {
-
-//                 weigthStatus,
-//                 extraWeight,
-//                 pendingAmount,
-//                 customerNote
-//             }
-//         }, { new: true })
-
-//         if (!data) {
-//             return next(new CustomError('order not found', 404))
-//         }
-//         return sendResponse(res, 200, { message: 'updated successfully', data })
-
-//     } catch (err) {
-//         console.log(err);
-//         return next(new CustomError())
-//     }
-// }
 export const updateOrderStatus = async (req, res, next) => {
     const { id } = req.params;
     const { status, orderType } = req.body;
@@ -836,23 +725,23 @@ export const updatePendingPriceMultiProducts = async (req, res, next) => {
 
         if (!product) return next(new CustomError('Product not found in the order', 404));
 
-        // ✅ Sanitize and convert types
+        // Sanitize and convert types
         const parsedExtraWeight = parseFloat(extraWeight || 0);
         const parsedPendingAmount = parseFloat(pendingAmount || 0);
 
-        // ✅ Update the product's pendingAmount
+        // Update the product's pendingAmount
         if (weigthStatus === "INCREASED") {
             product.pendingAmount = (product.pendingAmount || 0) + parsedPendingAmount;
         } else {
             product.pendingAmount = Math.max(0, (product.pendingAmount || 0) - parsedPendingAmount);
         }
 
-        // ✅ Update other product fields
+        // Update other product fields
         product.weigthStatus = weigthStatus;
         product.extraWeight = parsedExtraWeight;
         product.customerNote = customerNote;
 
-        // ✅ Recalculate pendingAmount and totals for the entire order
+        // Recalculate pendingAmount and totals for the entire order
         const totalPendingAmount = order.products.reduce((sum, p) => {
             return sum + parseFloat(p.pendingAmount || 0);
         }, 0);
@@ -860,23 +749,13 @@ export const updatePendingPriceMultiProducts = async (req, res, next) => {
         order.pendingAmount = totalPendingAmount;
         console.log('totalPendingAmount', totalPendingAmount);
 
-
-        // You can also recompute product.totalPrice here if needed (e.g., extraWeight based pricing)
-
         if (weigthStatus === "INCREASED") {
             product.totalPrice += parsedPendingAmount;
         } else {
             product.totalPrice = Math.max(0, product.totalPrice - parsedPendingAmount);
         }
 
-
-        // ✅ Update total and grandTotal logic
-        // const totalPrice = order.products.reduce((p) => {
-        //     return parseFloat(p.totalPrice || 0)
-        // })
-        // product.totalPrice = totalPrice + totalPendingAmount;
         console.log("totalPrice", product.totalPrice);
-
 
         const subTotal = order.products.reduce((sum, p) => {
             return sum + parseFloat(p.totalPrice || 0);
