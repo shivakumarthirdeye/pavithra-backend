@@ -1,35 +1,102 @@
-import GoldRate from "../../models/adminModels/goldRateModel.js";
-import CustomError from "../../utils/customError.js";
-import sendResponse from "../../utils/sendResponse.js";
-import notifyRate from "../../notifyRate.js";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 
+import User from "./models/userModels/user_model.js";
+import { initializeApp, cert, getApps } from "firebase-admin/app";
+import { getMessaging } from "firebase-admin/messaging";
 
-export const updateGoldRate = async (req, res, next) => {
-    try {
-        const isExist = await GoldRate.findOne()
-        if (isExist) {
-            const data = await GoldRate.findByIdAndUpdate(isExist._id, req.body, { new: true })
-            if (req.body.k22 !== undefined || req.body.k18 !== undefined) {
-                notifyRate(data.k22, data.k18)
-            }
-            return sendResponse(res, 200, { data, message: "updated successfullly" })
-        }
-        const data = await GoldRate.create(req.body)
-        notifyRate(data.k22, data.k18)
-        return sendResponse(res, 200, { data, message: "added successfully" })
-    } catch (err) {
-        console.log(err);
-        return next(new CustomError)
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const serviceAccountPath = path.join(
+    __dirname,
+    "config",
+    "firebase-service-account.json"
+);
+
+function getFirebaseMessaging() {
+    if (!fs.existsSync(serviceAccountPath)) {
+        throw new Error(
+            "Firebase service account not found at config/firebase-service-account.json"
+        );
     }
+
+    let app;
+
+    if (getApps().length > 0) {
+        app = getApps()[0];
+    } else {
+        const serviceAccount = JSON.parse(
+            fs.readFileSync(serviceAccountPath, "utf8")
+        );
+
+        app = initializeApp({
+            credential: cert(serviceAccount),
+        });
+    }
+
+    return getMessaging(app);
 }
 
+export default async function notifyRate(k22, k18) {
+    try {
+        const users = await User.collection
+            .find({ "fcmTokens.0": { $exists: true } })
+            .toArray();
 
-export const getGoldRate = async(req,res,next)=>{
-    try{
-          const data = await GoldRate.find()
-          return sendResponse(res,200,data[0])
-    }catch(err){
-        console.log(err);
-       return next(new CustomError())
+        const tokens = [
+            ...new Set(
+                users.flatMap(user =>
+                    (user.fcmTokens || []).map(item =>
+                        typeof item === "string" ? item : item.token
+                    )
+                ).filter(Boolean)
+            ),
+        ];
+
+        if (!tokens.length) {
+            console.log("No registered FCM device tokens found.");
+            return;
+        }
+
+        const messaging = getFirebaseMessaging();
+
+        for (let i = 0; i < tokens.length; i += 500) {
+            const batch = tokens.slice(i, i + 500);
+
+            const response = await messaging.sendEachForMulticast({
+                tokens: batch,
+                notification: {
+                    title: "Pavithra Jewels - Gold Rate Updated",
+                    body: `22K Gold: ₹${k22} | 18K Gold: ₹${k18}`,
+                },
+                data: {
+                    type: "gold_rate_updated",
+                    k22: String(k22 ?? ""),
+                    k18: String(k18 ?? ""),
+                },
+                android: {
+                    priority: "high",
+                    notification: {
+                        channelId: "default",
+                    },
+                },
+                apns: {
+                    payload: {
+                        aps: {
+                            sound: "default",
+                        },
+                    },
+                },
+            });
+
+            console.log(
+                `Gold-rate push: ${response.successCount} successful, ${response.failureCount} failed.`
+            );
+        }
+    } catch (error) {
+        console.error("Gold-rate notification error:", error.message);
+        throw error;
     }
 }
