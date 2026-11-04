@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 
 import {
@@ -76,6 +75,8 @@ import {
     placeOrder,
     saveOrderDraft
 } from "../controller/userController/order.js";
+
+import { submitRemainingBankTransfer } from "../controller/commonController/remainingPayment.js";
 
 import { writeReviews } from "../controller/userController/reviews.js";
 import { getorderDetails } from "../controller/adminController/orderController.js";
@@ -205,6 +206,9 @@ router.post('/payRemainingprice', isUser, payRemainingprice);
 router.post('/payPendingAmountHdfc', isUser, payPendingAmountHdfc);
 router.post("/handlePaymentResponseForPendingAmount", handlePaymentResponseForPendingAmount);
 router.post('/payRemainingpriceForMultiplleProduct', isUser, payRemainingpriceForMultiplleProduct);
+
+// Remaining amount via bank transfer / international wire (attaches a receipt to the existing order)
+router.post('/orders/:id/remaining-payment/bank-transfer', isUser, submitRemainingBankTransfer);
 
 
 // ======================================================

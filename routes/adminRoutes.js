@@ -26,6 +26,7 @@ import { editReview, getAllOrder, getAllOrderExport, getAllOrderWithMultipleProd
 import { getAllNotifications, ReadedNotifications, markAllNotificationsAsRead, deleteAllReadNotifications } from "../controller/adminController/notificationController.js";
 import {dashboardStatistics} from "../controller/adminController/dashboardStatistics.js"
 import { createTermsAndCondition, getTermsAndCondition } from "../controller/adminController/termsAndConditionController.js";
+import { reviewRemainingPayment } from "../controller/commonController/remainingPayment.js";
 
 const router = Router();
 
@@ -88,6 +89,8 @@ router.put('/reviews/:id',isAdmin,editReview)
 router.put("/revert-deleted-order/:orderId",isAdmin,revertDeletedOrder)
 router.get("/getAllOrderExport",isAdmin,getAllOrderExport)
 router.put("/order/update-multi-product/:orderId/:productId",isAdmin,updatePendingPriceMultiProducts)
+// Approve / reject a remaining-amount receipt (bank transfer / international wire) on an existing order
+router.patch('/orders/:id/remaining-payments/:paymentId',isAdmin,reviewRemainingPayment)
 // router.delete("/delete-all-orders", hardDeleteAllOrders)
 
 //customers-------------------------------------------------------------------------------------------------

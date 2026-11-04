@@ -46,7 +46,7 @@ export const getPincodeValidation = async (req, res, next) => {
         }
 
 
-                
+
         return sendResponse(res, 200, { message: serviceabilityResponse.data.message });
         // return sendResponse(res, 200, { message: "Service available (bypassed for local testing)" });
     } catch (error) {
@@ -209,17 +209,17 @@ export const handlePaymentResponse = async (req, res, next) => {
 
         if (!pendingOrder) return next(new CustomError("Pending order not found", 404));
 
-     const hasPanDetails =
-    Boolean(pendingOrder.panImage && pendingOrder.panNumber);
+        const hasPanDetails =
+            Boolean(pendingOrder.panImage && pendingOrder.panNumber);
 
-const hasDlDetails =
-    Boolean(pendingOrder.dlImage && pendingOrder.dlNumber);
+        const hasDlDetails =
+            Boolean(pendingOrder.dlImage && pendingOrder.dlNumber);
 
-if (!hasPanDetails && !hasDlDetails) {
-    return next(
-        new CustomError('PAN or driving licence details are required', 400)
-    );
-}
+        if (!hasPanDetails && !hasDlDetails) {
+            return next(
+                new CustomError('PAN or driving licence details are required', 400)
+            );
+        }
 
         // 🚀 Only proceed with Sequel + order update if CHARGED
         if (orderStatus === "CHARGED") {
@@ -359,14 +359,14 @@ export const placeOrder = async (req, res, next) => {
     try {
         const { billingAddress, couponCode, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, paidAmount, payment } = req.body;
 
-     const hasPanDetails = Boolean(panImage && panNumber);
-const hasDlDetails = Boolean(req.body.dlImage && req.body.dlNumber);
+        const hasPanDetails = Boolean(panImage && panNumber);
+        const hasDlDetails = Boolean(req.body.dlImage && req.body.dlNumber);
 
-if (!hasPanDetails && !hasDlDetails) {
-    return next(
-        new CustomError('PAN or driving licence details are required', 400)
-    );
-}
+        if (!hasPanDetails && !hasDlDetails) {
+            return next(
+                new CustomError('PAN or driving licence details are required', 400)
+            );
+        }
 
         const existingOrder = await Order.findOne({ payment: { id: razorpay_payment_id } });
         if (existingOrder) {
@@ -451,14 +451,14 @@ if (!hasPanDetails && !hasDlDetails) {
                             billingAddress,
                             shippingAddress
                         },
-$set: {
-    panImage,
-    panNumber,
-    dlImage: req.body.dlImage,
-    dlNumber: req.body.dlNumber,
-    dlFileName: req.body.dlFileName,
-    dlFileType: req.body.dlFileType,
-}
+                        $set: {
+                            panImage,
+                            panNumber,
+                            dlImage: req.body.dlImage,
+                            dlNumber: req.body.dlNumber,
+                            dlFileName: req.body.dlFileName,
+                            dlFileType: req.body.dlFileType,
+                        }
                     },
 
                     { new: true }
@@ -587,11 +587,63 @@ export const getorderDetails = async (req, res, next) => {
     }
 };
 
-// pending amount for razorpay 
-export const payRemainingprice = async (req, res, next) => {
+// ======================================================
+// REMAINING PAYMENT HELPERS
+// ======================================================
 
-    const userId = req.user?._id
-    const { razorpay_order_id, razorpay_signature, razorpay_payment_id, id } = req.body
+const getOrderPending = (order) => {
+    if (/fully\s*paid/i.test(String(order?.payment?.status ?? ""))) {
+        return 0;
+    }
+
+    if (order?.isMutlipleOrder === true && Array.isArray(order?.products)) {
+        const productsPending = order.products.reduce(
+            (sum, item) => sum + Number(item?.pendingAmount ?? 0),
+            0
+        );
+
+        if (productsPending > 0) {
+            return productsPending;
+        }
+    }
+
+    const backendPending = Number(order?.pendingAmount ?? 0);
+
+    if (backendPending > 0) {
+        return backendPending;
+    }
+
+    return Math.max(
+        0,
+        Number(order?.grandTotal ?? 0) - Number(order?.paidAmount ?? 0)
+    );
+};
+
+/*
+ * Adds a VERIFIED entry to order.remainingPayments so HDFC / Razorpay
+ * payments appear in the admin history next to bank transfers.
+ * Safe no-op if the schema does not have the field yet.
+ */
+const logGatewayRemainingPayment = (order, { method, amount, reference }) => {
+    if (!order.schema.path("remainingPayments")) {
+        return;
+    }
+
+    order.remainingPayments.push({
+        method,
+        amount: Number(amount),
+        referenceNumber: reference,
+        status: "VERIFIED",
+        submittedAt: new Date(),
+        reviewedAt: new Date(),
+    });
+};
+
+// pending amount for razorpay (single product)
+export const payRemainingprice = async (req, res, next) => {
+    const userId = req.user?._id;
+    const { razorpay_order_id, razorpay_signature, razorpay_payment_id, id } = req.body;
+
     try {
         const sign = razorpay_order_id + "|" + razorpay_payment_id;
         const expectedSign = crypto
@@ -599,45 +651,74 @@ export const payRemainingprice = async (req, res, next) => {
             .update(sign.toString())
             .digest("hex");
 
-        if (razorpay_signature === expectedSign) {
-
-            const data = await Order.findByIdAndUpdate(id, {
-                $set: {
-                    pendingAmount: 0,
-                    advancePaid: 0,
-                    'payment.status': 'Fully Paid'
-                },
-
-            }, { new: true })
-
-            const username = await User.findById(userId)
-
-            const notification = await Notification.create({
-                userId: userId,
-                title: "Pending Amount paid",
-                message: `pending amount paid for  the order ${id}  by ${username.firstName} ${username.lastName}`,
-                orderId: id,
-                notificationType: "ORDER",
-                receiver: "admin",
-            })
-
-
-            await broadcast({
-                type: "admin-notification",
-                data: notification
-            })
-
-            return sendResponse(res, 200, data)
-
-        } else {
+        if (razorpay_signature !== expectedSign) {
             return next(new CustomError("Invalid payment signature", 400));
         }
+
+        const order = await Order.findOne({ _id: id, userId });
+
+        if (!order) {
+            return next(new CustomError("Order not found", 404));
+        }
+
+        const pendingBefore = getOrderPending(order);
+
+        // Already paid: return the order without changing anything.
+        if (pendingBefore <= 0) {
+            return sendResponse(res, 200, order);
+        }
+
+ order.pendingAmount = 0;
+order.paidAmount = Number(order.grandTotal || 0);
+order.advancePaid = 0;
+
+if (Array.isArray(order.products)) {
+    order.products.forEach((product) => {
+        product.pendingAmount = 0;
+    });
+
+    order.markModified("products");
+}
+
+if (!order.payment) {
+    order.payment = {};
+}
+
+order.payment.status = "Fully Paid";
+order.markModified("payment");
+
+        logGatewayRemainingPayment(order, {
+            method: "RAZORPAY",
+            amount: pendingBefore,
+            reference: razorpay_payment_id,
+        });
+
+        const data = await order.save();
+
+        const username = await User.findById(userId);
+
+        const notification = await Notification.create({
+            userId: userId,
+            title: "Pending Amount paid",
+            message: `pending amount paid for  the order ${id}  by ${username.firstName} ${username.lastName}`,
+            orderId: id,
+            notificationType: "ORDER",
+            receiver: "admin",
+        });
+
+        await broadcast({
+            type: "admin-notification",
+            data: notification
+        });
+
+        return sendResponse(res, 200, data);
     } catch (err) {
-        // console.log(err);
-        return next(new CustomError())
+        console.error("Error in payRemainingprice:", err);
+        return next(new CustomError("Something went wrong", 500));
     }
 };
 
+// pending amount for razorpay (multiple products)
 export const payRemainingpriceForMultiplleProduct = async (req, res, next) => {
     const userId = req.user?._id;
     const { razorpay_order_id, razorpay_signature, razorpay_payment_id, id } = req.body;
@@ -653,19 +734,36 @@ export const payRemainingpriceForMultiplleProduct = async (req, res, next) => {
             return next(new CustomError("Invalid payment signature", 400));
         }
 
-        const order = await Order.findById(id);
-        if (!order) return next(new CustomError("Order not found", 404));
+        const order = await Order.findOne({ _id: id, userId });
 
-        // ✅ Set each product's pendingAmount to 0
-        order.products = order.products.map(product => ({
-            ...product.toObject(),  // Convert Mongoose doc to plain object
-            pendingAmount: 0,
-            adPaymentAmount: 0
-        }));
+        if (!order) {
+            return next(new CustomError("Order not found", 404));
+        }
 
-        // ✅ Set order level pendingAmount and payment status
-        order.pendingAmount = 0;
-        order.payment.status = "Fully Paid";
+        const pendingBefore = getOrderPending(order);
+
+        // Already paid: return the order without changing anything.
+        if (pendingBefore <= 0) {
+            return sendResponse(res, 200, order);
+        }
+
+        // Set each product's pendingAmount to 0
+   order.products = order.products.map(product => ({
+    ...product.toObject(),
+    pendingAmount: 0,
+}));
+
+order.pendingAmount = 0;
+order.paidAmount = Number(order.grandTotal || 0);
+
+order.payment.status = "Fully Paid";
+order.markModified("payment");
+
+        logGatewayRemainingPayment(order, {
+            method: "RAZORPAY",
+            amount: pendingBefore,
+            reference: razorpay_payment_id,
+        });
 
         const updatedOrder = await order.save();
 
@@ -688,7 +786,7 @@ export const payRemainingpriceForMultiplleProduct = async (req, res, next) => {
         return sendResponse(res, 200, updatedOrder);
 
     } catch (err) {
-        console.error("Error in payRemainingprice:", err);
+        console.error("Error in payRemainingpriceForMultiplleProduct:", err);
         return next(new CustomError("Something went wrong", 500));
     }
 };
@@ -761,16 +859,27 @@ export const handlePaymentResponseForPendingAmount = async (req, res, next) => {
         if (!pendingOrder) return next(new CustomError("Pending order not found", 404));
 
         if (orderStatus === "CHARGED") {
-            if (pendingOrder) {
-                pendingOrder.pendingAmount = 0;
-                pendingOrder.advancePaid = 0;
+            const pendingBefore = getOrderPending(pendingOrder);
 
-                pendingOrder.products.forEach(product => {
-                    product.pendingAmount = 0;
-                    product.adPaymentAmount = 0;
+            // Skip the update if this callback was already processed.
+            if (pendingBefore > 0) {
+                pendingOrder.pendingAmount = 0;
+      pendingOrder.pendingAmount = 0;
+pendingOrder.paidAmount = Number(pendingOrder.grandTotal || 0);
+
+pendingOrder.products.forEach(product => {
+    product.pendingAmount = 0;
+});
+
+pendingOrder.payment.status = "Fully Paid";
+pendingOrder.markModified("payment");
+
+                logGatewayRemainingPayment(pendingOrder, {
+                    method: "HDFC",
+                    amount: pendingBefore,
+                    reference: orderId,
                 });
 
-                pendingOrder.payment.status = "Fully Paid"; 
                 await pendingOrder.save();
 
                 const username = await User.findById(pendingOrder?.userId)

@@ -1,6 +1,7 @@
 import GoldRate from "../../models/adminModels/goldRateModel.js";
 import CustomError from "../../utils/customError.js";
 import sendResponse from "../../utils/sendResponse.js";
+import notifyRate from "../../notifyRate.js";
 
 
 export const updateGoldRate = async (req, res, next) => {
@@ -8,9 +9,13 @@ export const updateGoldRate = async (req, res, next) => {
         const isExist = await GoldRate.findOne()
         if (isExist) {
             const data = await GoldRate.findByIdAndUpdate(isExist._id, req.body, { new: true })
+            if (req.body.k22 !== undefined || req.body.k18 !== undefined) {
+                notifyRate(data.k22, data.k18)
+            }
             return sendResponse(res, 200, { data, message: "updated successfullly" })
         }
         const data = await GoldRate.create(req.body)
+        notifyRate(data.k22, data.k18)
         return sendResponse(res, 200, { data, message: "added successfully" })
     } catch (err) {
         console.log(err);
@@ -27,4 +32,4 @@ export const getGoldRate = async(req,res,next)=>{
         console.log(err);
        return next(new CustomError())
     }
-} 
+}
