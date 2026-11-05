@@ -15,7 +15,7 @@ const serviceAccountPath = path.join(
     "firebase-service-account.json"
 );
 
-function getFirebaseMessaging() {
+export function getFirebaseMessaging() {
     if (!fs.existsSync(serviceAccountPath)) {
         throw new Error(
             "Firebase service account not found at config/firebase-service-account.json"

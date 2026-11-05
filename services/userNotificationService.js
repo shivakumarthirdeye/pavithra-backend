@@ -4,6 +4,9 @@
 // Call notifyOrderEvent(...) from the order / payment code.
 
 import UserNotification from "../models/userModels/userNotificationModel.js";
+import User from "../models/userModels/user_model.js";
+import mongoose from "mongoose";
+import { getFirebaseMessaging } from "../notifyRate.js";
 
 const formatMoney = (amount, currency = "INR") =>
   new Intl.NumberFormat("en-IN", {
@@ -52,23 +55,93 @@ export const TEMPLATES = {
 };
 
 /**
- * Create one notification for one customer.
+ * Send a push notification to every registered device of one customer.
+ * Never throws: a push problem must never break an order or payment.
+ */
+async function sendPushToUser({ userId, title, body, data = {} }) {
+  try {
+    if (!userId) return;
+
+    const idString = String(userId);
+    const id = /^[a-f\d]{24}$/i.test(idString)
+      ? new mongoose.Types.ObjectId(idString)
+      : userId;
+
+    // raw collection read, same way notifyRate.js reads fcmTokens
+    const user = await User.collection.findOne(
+      { _id: id },
+      { projection: { fcmTokens: 1 } }
+    );
+
+    const tokens = [
+      ...new Set(
+        (user?.fcmTokens || [])
+          .map((item) => (typeof item === "string" ? item : item?.token))
+          .filter(Boolean)
+      ),
+    ];
+
+    if (!tokens.length) return; // user has no registered device
+
+    // FCM data values must all be strings
+    const stringData = Object.fromEntries(
+      Object.entries(data).map(([k, v]) => [k, String(v ?? "")])
+    );
+
+    const messaging = getFirebaseMessaging();
+    const response = await messaging.sendEachForMulticast({
+      tokens,
+      notification: { title, body },
+      data: stringData,
+      android: {
+        priority: "high",
+        notification: { channelId: "default" },
+      },
+      apns: {
+        payload: { aps: { sound: "default" } },
+      },
+    });
+
+    console.log(
+      `[user-notification] push to user ${idString}: ${response.successCount} successful, ${response.failureCount} failed.`
+    );
+  } catch (err) {
+    console.error("[user-notification] push failed:", err.message);
+  }
+}
+
+/**
+ * Create one notification for one customer (saved in the app + push).
  * Never throws: a notification problem must never break an order or payment.
  */
 export async function createUserNotification({ userId, type, title, message, orderNo }) {
+  let saved = null;
+
   try {
-    return await UserNotification.create({
+    saved = await UserNotification.create({
       userId,
       type,
       title,
       message,
       data: orderNo ? { orderId: String(orderNo) } : undefined,
     });
-    // TODO (later): send an FCM push notification here
   } catch (err) {
     console.error("[user-notification] failed to create:", err.message);
-    return null;
   }
+
+  // push is sent even if saving the in-app notification failed
+  await sendPushToUser({
+    userId,
+    title,
+    body: message,
+    data: {
+      type: "order_update",
+      notificationType: type,
+      orderId: orderNo ? String(orderNo) : "",
+    },
+  });
+
+  return saved;
 }
 
 // What the customer sees in front of the order number, e.g. "#PJ10245".
