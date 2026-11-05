@@ -1,7 +1,3 @@
-// models/userModels/userNotificationModel.js
-//
-// Customer-facing notifications (shown in the mobile app).
-// Separate from the admin notification models, which are untouched.
 
 import mongoose from "mongoose";
 
@@ -21,35 +17,70 @@ const userNotificationSchema = new mongoose.Schema(
   {
     userId: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "User", // only used for populate(); change if your user model has another name
+      ref: "User",
       required: true,
       index: true,
     },
-    type: { type: String, enum: USER_NOTIFICATION_TYPES, required: true },
-    title: { type: String, required: true, trim: true },
-    message: { type: String, required: true, trim: true },
-    isRead: { type: Boolean, default: false },
+
+    type: {
+      type: String,
+      enum: USER_NOTIFICATION_TYPES,
+      required: true,
+    },
+
+    title: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    message: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    isRead: {
+      type: Boolean,
+      default: false,
+    },
+
     data: {
-      orderId: { type: String }, // order number shown to the customer, e.g. "PJ10245"
+      // Actual order._id, converted to a string for the mobile app.
+      orderId: {
+        type: String,
+      },
     },
   },
-  { timestamps: true } // createdAt + updatedAt
+  {
+    timestamps: true,
+  }
 );
 
-userNotificationSchema.index({ userId: 1, createdAt: -1 });
-userNotificationSchema.index({ userId: 1, isRead: 1 });
+userNotificationSchema.index({
+  userId: 1,
+  createdAt: -1,
+});
 
-// JSON shape the app expects:
-// { id, type, title, message, createdAt, isRead, data: { orderId } }
+userNotificationSchema.index({
+  userId: 1,
+  isRead: 1,
+});
+
 userNotificationSchema.set("toJSON", {
   transform: (_doc, ret) => {
     ret.id = ret._id.toString();
+
     delete ret._id;
     delete ret.__v;
     delete ret.userId;
     delete ret.updatedAt;
+
     return ret;
   },
 });
 
-export default mongoose.model("UserNotification", userNotificationSchema);
+export default mongoose.model(
+  "UserNotification",
+  userNotificationSchema
+);

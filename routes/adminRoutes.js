@@ -27,6 +27,9 @@ import { getAllNotifications, ReadedNotifications, markAllNotificationsAsRead, d
 import {dashboardStatistics} from "../controller/adminController/dashboardStatistics.js"
 import { createTermsAndCondition, getTermsAndCondition } from "../controller/adminController/termsAndConditionController.js";
 import { reviewRemainingPayment } from "../controller/commonController/remainingPayment.js";
+import notifyOnStatusChange from "../middleware/notifyOrderStatusChange.js";
+
+
 
 const router = Router();
 
@@ -155,7 +158,7 @@ router.get('/appearance/instagram', isAdmin, getInstagram)
 router.get('/getadminprofile',authenticateToken, getAdminprofile)
 router.put('/updateAdminProfile',authenticateToken, editAccount)
 router.put('/changePassword', validateResetPassword,authenticateToken,changeAdminPassword)
-
+router.put("/updateOrderstatus/:id", authMiddleware, notifyOnStatusChange, updateOrderStatus);
 //Notification
 
 router.get('/getAllNotifications',authenticateToken, getAllNotifications)
