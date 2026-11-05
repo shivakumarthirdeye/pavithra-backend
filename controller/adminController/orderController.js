@@ -573,73 +573,217 @@ export const getAllTrashedOrder = async (req, res, next) => {
 };
 
 
+
 export const updateOrderStatus = async (req, res, next) => {
     const { id } = req.params;
     const { status, orderType } = req.body;
 
     try {
-        const validStatuses = ["NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP"];
-        if (!validStatuses.includes(status)) {
-            return next(new CustomError("Invalid status value", 400));
+        const regularStatuses = [
+            "NEW",
+            "PROCESSING",
+            "SHIPPED",
+            "DELIVERED",
+            "CONFIRMED",
+            "READY TO SHIP"
+        ];
+
+        if (!status || typeof status !== "string") {
+            return next(new CustomError("Status is required", 400));
         }
 
         const order = await Order.findById(id);
+
         if (!order) {
             return next(new CustomError("Order not found", 404));
         }
 
-        // ---- customer notification: did any matching product really change? ----
-        const matching = order.products.filter((p) => p.orderType === orderType);
-        const statusChanged = matching.some(
-            (p) => p.status?.[p.status.length - 1]?.name !== status
+        // Find products belonging to the selected order type.
+        const matching = order.products.filter(
+            (product) => product.orderType === orderType
         );
+
+        if (!matching.length) {
+            return next(
+                new CustomError(
+                    "No products found for the selected order type",
+                    400
+                )
+            );
+        }
+
+        // Identify made-to-order products.
+        // DELIVERED and CANCELLED are shared/ambiguous statuses,
+        // so identify their flow using order type or tracking history.
+        const mtoSpecificStatuses = FLOW.filter(
+            (value) => value !== "DELIVERED"
+        );
+
+        const isMadeToOrderType = (value) =>
+            typeof value === "string" &&
+            /made.?to.?order|\bmto\b/i.test(value);
+
+        const hasMtoHistory = matching.some((product) =>
+            (product.status || []).some((entry) =>
+                mtoSpecificStatuses.includes(entry.name)
+            )
+        );
+
+        const isMto =
+            mtoSpecificStatuses.includes(status) ||
+            isMadeToOrderType(orderType) ||
+            matching.some((product) =>
+                isMadeToOrderType(product.orderType)
+            ) ||
+            hasMtoHistory;
+
+        // Validate status according to the product flow.
+        const validStatuses = isMto
+            ? MTO_ALL
+            : regularStatuses;
+
+        if (!validStatuses.includes(status)) {
+            return next(
+                new CustomError(
+                    `Invalid ${isMto ? "made-to-order" : "regular"} order status: ${status}`,
+                    400
+                )
+            );
+        }
+
+        // Check whether the selected status actually changes.
+        const statusChanged = matching.some((product) => {
+            const history = product.status || [];
+            const latest = history[history.length - 1]?.name;
+
+            return isMto
+                ? latestName(history) !== status
+                : latest !== status;
+        });
+
         const productLabel =
             matching.length > 1
                 ? `${matching[0].productName} +${matching.length - 1} more`
                 : matching[0]?.productName;
 
+        // Update only matching products.
         const updatedProducts = order.products.map((product) => {
-            if (product.orderType !== orderType) return product;
-
-            if (product.status[product.status.length - 1].name === status) return product;
-
-            const statusSeq = ["NEW", "PROCESSING", "SHIPPED", "DELIVERED"];
-
-            const statusIndex = statusSeq.findIndex((value) => value === status);
-            const unMarkedStatus = statusSeq.slice(statusIndex + 1);
-
-            let orderStatusClone = [...product.status];
-
-            for (let i = 0; i < unMarkedStatus.length; i++) {
-                let unMarked = unMarkedStatus[i];
-
-                const markedStatusIndex = orderStatusClone.findIndex((item) => item.name === unMarked);
-
-                if (markedStatusIndex !== -1) {
-                    orderStatusClone.splice(markedStatusIndex, 1);
-                }
+            if (product.orderType !== orderType) {
+                return product;
             }
 
-            const currentStatusMap = orderStatusClone.filter((value) => value.name === status);
+            const currentStatuses = Array.isArray(product.status)
+                ? [...product.status]
+                : [];
 
-            for (let i = 0; i < currentStatusMap.length; i++) {
-                let unMarked = currentStatusMap[i];
+            const latest =
+                currentStatuses[currentStatuses.length - 1]?.name;
 
-                const markedStatusIndex = orderStatusClone.findIndex((item) => item.name === unMarked.name);
-
-                if (markedStatusIndex !== -1) {
-                    orderStatusClone.splice(markedStatusIndex, 1);
-                }
+            // Avoid duplicate status entries.
+            if (
+                isMto
+                    ? latestName(currentStatuses) === status
+                    : latest === status
+            ) {
+                return product;
             }
 
-            console.log("orderStatus----", [...orderStatusClone, { name: status, date: new Date() }])
+            let updatedStatus;
 
+            if (isMto) {
+                // MADE-TO-ORDER FLOW
+                if (status === "CANCELLED") {
+                    updatedStatus = [
+                        ...currentStatuses,
+                        {
+                            name: "CANCELLED",
+                            date: new Date()
+                        }
+                    ];
+                } else {
+                    const selectedIndex = FLOW.indexOf(status);
 
-            // Add new status entry with current timestamp (even if same status exists)
-            const updatedStatus = [
-                ...orderStatusClone,
-                { name: status, date: new Date() }
-            ];
+                    // Remove the selected status and all later
+                    // known flow statuses, allowing backward corrections.
+                    const previousStatuses = currentStatuses.filter(
+                        (entry) => {
+                            const normalizedName = latestName([entry]);
+                            const existingIndex = FLOW.indexOf(
+                                normalizedName
+                            );
+
+                            // Preserve unrelated/unknown history.
+                            return (
+                                existingIndex === -1 ||
+                                existingIndex < selectedIndex
+                            );
+                        }
+                    );
+
+                    updatedStatus = [
+                        ...previousStatuses,
+                        {
+                            name: status,
+                            date: new Date()
+                        }
+                    ];
+                }
+            } else {
+                // REGULAR READY-TO-SHIP FLOW
+                // Preserve the original status update behavior.
+                const statusSeq = [
+                    "NEW",
+                    "PROCESSING",
+                    "SHIPPED",
+                    "DELIVERED"
+                ];
+
+                const statusIndex = statusSeq.indexOf(status);
+                const unMarkedStatus = statusSeq.slice(statusIndex + 1);
+
+                let orderStatusClone = [...currentStatuses];
+
+                for (const unMarked of unMarkedStatus) {
+                    const markedStatusIndex =
+                        orderStatusClone.findIndex(
+                            (item) => item.name === unMarked
+                        );
+
+                    if (markedStatusIndex !== -1) {
+                        orderStatusClone.splice(
+                            markedStatusIndex,
+                            1
+                        );
+                    }
+                }
+
+                // Remove an existing occurrence of the selected status.
+                const currentStatusMap = orderStatusClone.filter(
+                    (value) => value.name === status
+                );
+
+                for (const unMarked of currentStatusMap) {
+                    const markedStatusIndex =
+                        orderStatusClone.findIndex(
+                            (item) => item.name === unMarked.name
+                        );
+
+                    if (markedStatusIndex !== -1) {
+                        orderStatusClone.splice(
+                            markedStatusIndex,
+                            1
+                        );
+                    }
+                }
+
+                updatedStatus = [
+                    ...orderStatusClone,
+                    {
+                        name: status,
+                        date: new Date()
+                    }
+                ];
+            }
 
             return {
                 ...product.toObject(),
@@ -647,30 +791,57 @@ export const updateOrderStatus = async (req, res, next) => {
             };
         });
 
+        // Save updated product tracking history.
         order.products = updatedProducts;
+
         await order.save();
 
-        // ---- notify the customer ----
-        // Fire-and-forget inside its own try/catch: the admin's response never
-        // waits on, or fails because of, a customer notification.
+        // CUSTOMER NOTIFICATION
+        // Notification failures must not interrupt the admin update.
         try {
-            const notificationType = notificationTypeForStatus(status, orderType);
+            const notificationType = notificationTypeForStatus(
+                status,
+                orderType
+            );
 
             if (statusChanged && notificationType) {
-                notifyOrderEvent(notificationType, order, { product: productLabel }).catch(
-                    (e) => console.error("[user-notification] unexpected:", e?.message)
-                );
+                notifyOrderEvent(
+                    notificationType,
+                    order,
+                    {
+                        product: productLabel
+                    }
+                ).catch((error) => {
+                    console.error(
+                        "[user-notification] unexpected:",
+                        error?.message
+                    );
+                });
             }
         } catch (notifyErr) {
-            console.error("[user-notification] skipped:", notifyErr?.message);
+            console.error(
+                "[user-notification] skipped:",
+                notifyErr?.message
+            );
         }
 
-        return sendResponse(res, 200, { message: "Status updated", order });
+        return sendResponse(res, 200, {
+            message: "Status updated successfully",
+            order
+        });
+
     } catch (err) {
-        console.error(err);
-        return next(new CustomError("Failed to update order status", 500));
+        console.error("updateOrderStatus error:", err);
+
+        return next(
+            new CustomError(
+                "Failed to update order status",
+                500
+            )
+        );
     }
 };
+
 export const updatePendingPrice = async (req, res, next) => {
     const { id } = req.params;
     const { weigthStatus, extraWeight, pendingAmount, customerNote } = req.body;
