@@ -160,19 +160,6 @@ export const storeOtp = async (email, otp) => {
 
 export const sendOtpEmail = async (email, otp) => {
   const html = renderBrandedEmail({
-    header: `
-        <a
-          href=""
-          style="
-            font-size: 1.6em;
-            color: #222222;
-            text-decoration: none;
-            font-weight: 600;
-          "
-        >
-          Pavithra Jewels
-        </a>
-    `,
     content: `
       <p>
         Thank you for choosing Pavithra Jewels.

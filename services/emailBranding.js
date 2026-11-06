@@ -20,8 +20,8 @@ export const renderBrandedEmail = ({ header = "", content }) => `
           <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; overflow-wrap: anywhere;">
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width: 100%; background-color: #ffffff;">
               <tr>
-                <td align="center" bgcolor="${EMAIL_THEME_FALLBACK}" style="${EMAIL_ACCENT_STYLE} padding: 30px 20px; color: #222222; text-align: center;">
-                  <img src="${LOGO_URL}" alt="Pavithra Jewels logo" width="140" style="display: block; width: 140px; max-width: 100%; height: auto; border: 0; margin: 0 auto 15px;" />
+                <td align="center" bgcolor="${EMAIL_THEME_FALLBACK}" style="${EMAIL_ACCENT_STYLE} padding: 10px 0; color: #222222; text-align: center;">
+                  <img src="${LOGO_URL}" alt="Pavithra Jewels logo" width="140" style="display: block; width: 140px; max-width: 100%; height: auto; border: 0; margin: 0 auto;" />
                   ${header}
                 </td>
               </tr>
