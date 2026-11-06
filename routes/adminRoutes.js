@@ -158,7 +158,7 @@ router.get('/appearance/instagram', isAdmin, getInstagram)
 router.get('/getadminprofile',authenticateToken, getAdminprofile)
 router.put('/updateAdminProfile',authenticateToken, editAccount)
 router.put('/changePassword', validateResetPassword,authenticateToken,changeAdminPassword)
-router.put("/updateOrderstatus/:id", authMiddleware, notifyOnStatusChange, updateOrderStatus);
+router.put("/updateOrderstatus/:id", isAdmin, notifyOnStatusChange, updateOrderStatus);
 //Notification
 
 router.get('/getAllNotifications',authenticateToken, getAllNotifications)

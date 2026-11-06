@@ -1,7 +1,7 @@
 import Order from "../models/commonModel/orderModel.js";
-import { notifyOrderStatus } from "../<your-notification-file>.js"; // the file with notifyRate
+import { notifyOrderStatus } from "../notifyRate.js";
 
-// Snapshot of every product's latest status, e.g. "NEW|PROCESSING"
+// Snapshot of every product's latest status
 const statusSnapshot = (order) =>
     (order?.products || [])
         .map((product) => {
@@ -18,20 +18,21 @@ export default async function notifyOnStatusChange(req, res, next) {
         before = statusSnapshot(existing);
     } catch (error) {
         console.error("Order status snapshot error:", error.message);
-        return next(); // never block the real update
+        return next();
     }
 
-    // runs after the original controller has sent its response
+    // Send notification after the original controller finishes.
     res.once("finish", async () => {
         try {
             if (res.statusCode !== 200) return;
 
             const updated = await Order.findById(req.params.id).lean();
-            if (!updated || statusSnapshot(updated) === before) return; // nothing changed
+
+            if (!updated || statusSnapshot(updated) === before) return;
 
             await notifyOrderStatus(updated, req.body?.status);
         } catch (error) {
-            console.error("Order status notify error:", error.message);
+            console.error("Order status notification error:", error.message);
         }
     });
 
