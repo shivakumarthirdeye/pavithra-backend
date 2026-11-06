@@ -4,6 +4,7 @@ import Otp from "../../models/commonModel/otpModel.js";
 import User from "../../models/userModels/user_model.js";
 import { sendOtpEmail, storeOtp } from "../../services/otpService.js";
 import { sendEmail } from "../../services/sendMail.js";
+import { EMAIL_ACCENT_STYLE, renderBrandedEmail } from "../../services/emailBranding.js";
 import CustomError from "../../utils/customError.js";
 import { publishOtpIN } from "../../utils/publiseSNS.js";
 import sendResponse from "../../utils/sendResponse.js";
@@ -444,30 +445,28 @@ export const contactUs = async (req, res, next) => {
     try {
         const { name, phone, email, message } = req.body;
 
-        const html = `
-            <html>
-                <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
-                    <table style="width: 100%; max-width: 600px; margin: 20px 0; border-collapse: collapse;">
-                        <tr style="background-color: #f9f9f9;">
-                            <td style="padding: 10px; border: 1px solid #ddd;"><strong>Name</strong></td>
-                            <td style="padding: 10px; border: 1px solid #ddd;">${name}</td>
-                        </tr>
-                        <tr>
-                            <td style="padding: 10px; border: 1px solid #ddd;"><strong>Phone</strong></td>
-                            <td style="padding: 10px; border: 1px solid #ddd;">${phone}</td>
-                        </tr>
-                        <tr style="background-color: #f9f9f9;">
-                            <td style="padding: 10px; border: 1px solid #ddd;"><strong>Email</strong></td>
-                            <td style="padding: 10px; border: 1px solid #ddd;">${email}</td>
-                        </tr>
-                        <tr>
-                            <td style="padding: 10px; border: 1px solid #ddd;"><strong>Message</strong></td>
-                            <td style="padding: 10px; border: 1px solid #ddd;">${message}</td>
-                        </tr>
-                    </table>
-                </body>
-            </html>
-        `;
+        const html = renderBrandedEmail({
+            content: `
+                <table style="width: 100%; margin: 0; border-collapse: collapse; table-layout: fixed;">
+                    <tr style="${EMAIL_ACCENT_STYLE}">
+                        <td style="width: 25%; padding: 10px; border: 1px solid #ddd; vertical-align: top;"><strong>Name</strong></td>
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;">${name}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;"><strong>Phone</strong></td>
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;">${phone}</td>
+                    </tr>
+                    <tr style="${EMAIL_ACCENT_STYLE}">
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;"><strong>Email</strong></td>
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;">${email}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;"><strong>Message</strong></td>
+                        <td style="padding: 10px; border: 1px solid #ddd; vertical-align: top;">${message}</td>
+                    </tr>
+                </table>
+            `,
+        });
 
         const subject = "Contact Us";
 

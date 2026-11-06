@@ -3,6 +3,7 @@ import crypto from "crypto";
 import Otp from "../models/commonModel/otpModel.js";
 
 import {sendEmail} from "./sendMail.js";
+import { EMAIL_ACCENT_STYLE, EMAIL_THEME_FALLBACK, renderBrandedEmail } from "./emailBranding.js";
 
 
 // ============================================================
@@ -158,64 +159,41 @@ export const storeOtp = async (email, otp) => {
 // ============================================================
 
 export const sendOtpEmail = async (email, otp) => {
-  const html = `
-    <div style="font-family: 'Roboto', sans-serif; width: 100%;">
-
-      <div
-        style="
-          background: #5AB2FF;
-          padding: 10px 20px;
-          border-radius: 3px;
-          border: none;
-        "
-      >
+  const html = renderBrandedEmail({
+    header: `
         <a
           href=""
           style="
             font-size: 1.6em;
-            color: white;
+            color: #222222;
             text-decoration: none;
             font-weight: 600;
           "
         >
           Pavithra Jewels
         </a>
-      </div>
-
+    `,
+    content: `
       <p>
         Thank you for choosing Pavithra Jewels.
         Your OTP code is ${otp}.
         It is valid for 10 minutes.
       </p>
 
-      <div
-        style="
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 100%;
-        "
-      >
-        <div
-          style="
-            background: #5AB2FF;
-            color: white;
-            width: fit-content;
-            border-radius: 3px;
-            padding: 5px 10px;
-            font-size: 1.4em;
-          "
-        >
-          ${otp}
-        </div>
-      </div>
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin: 20px auto;">
+        <tr>
+          <td bgcolor="${EMAIL_THEME_FALLBACK}" style="${EMAIL_ACCENT_STYLE} color: #222222; border-radius: 3px; padding: 10px 20px; font-size: 1.4em; font-weight: 600; text-align: center;">
+            ${otp}
+          </td>
+        </tr>
+      </table>
 
       <p>Regards,</p>
 
       <p>Pavithra Jewels</p>
 
-    </div>
-  `;
+    `,
+  });
 
   const subject = "Your OTP Code";
 
