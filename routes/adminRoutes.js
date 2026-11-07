@@ -15,7 +15,7 @@ import { createBrandSlider, getBrandSlider } from "../controller/adminController
 import { createofferbanner, getofferbanner } from "../controller/adminController/offerBannerController.js";
 import { createCounters, getCounters } from "../controller/adminController/countersController.js";
 import { createtestimonials, getTestimonials } from "../controller/adminController/testimonialsController.js";
-import { addProduct, deleteProdcut, editProduct, exportproduct, getAllProduct, getProductdetails } from "../controller/adminController/productController.js";
+import { addProduct, deleteProdcut, editProduct, exportproduct, getAllProduct, getProductdetails, truncateProductPrices } from "../controller/adminController/productController.js";
 import { createFeaturerProducts, getAllfeaturerproducts } from "../controller/adminController/featurerProductController.js";
 import { createInstagram, getInstagram } from "../controller/adminController/instagramController.js";
 import { getGoldRate, updateGoldRate } from "../controller/adminController/goldRateController.js";
@@ -69,6 +69,9 @@ router.delete('/subcategory/:id',isAdmin,deleteSubCategory)
 router.get('/allsubcategories',isAdmin,ExportSubcategories)
 
 //products---------------------------------------------------------------------------------------------------------
+
+// TEMPORARY, intentionally unauthenticated: Remove after the price cleanup is complete.
+router.post('/products/truncate-prices',truncateProductPrices)
 
 router.post('/product',isAdmin,addProduct)
 router.get('/product',isAdmin,getAllProduct)
