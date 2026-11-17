@@ -15,7 +15,7 @@ import { createBrandSlider, getBrandSlider } from "../controller/adminController
 import { createofferbanner, getofferbanner } from "../controller/adminController/offerBannerController.js";
 import { createCounters, getCounters } from "../controller/adminController/countersController.js";
 import { createtestimonials, getTestimonials } from "../controller/adminController/testimonialsController.js";
-import { addProduct, deleteProdcut, editProduct, exportproduct, getAllProduct, getProductdetails } from "../controller/adminController/productController.js";
+import { addProduct, deleteProdcut, editProduct, exportproduct, getAllProduct, getProductdetails, truncateProductPrices } from "../controller/adminController/productController.js";
 import { createFeaturerProducts, getAllfeaturerproducts } from "../controller/adminController/featurerProductController.js";
 import { createInstagram, getInstagram } from "../controller/adminController/instagramController.js";
 import { getGoldRate, updateGoldRate } from "../controller/adminController/goldRateController.js";
@@ -26,6 +26,10 @@ import { editReview, getAllOrder, getAllOrderExport, getAllOrderWithMultipleProd
 import { getAllNotifications, ReadedNotifications, markAllNotificationsAsRead, deleteAllReadNotifications } from "../controller/adminController/notificationController.js";
 import {dashboardStatistics} from "../controller/adminController/dashboardStatistics.js"
 import { createTermsAndCondition, getTermsAndCondition } from "../controller/adminController/termsAndConditionController.js";
+import { reviewRemainingPayment } from "../controller/commonController/remainingPayment.js";
+import notifyOnStatusChange from "../middleware/notifyOrderStatusChange.js";
+
+
 
 const router = Router();
 
@@ -66,6 +70,9 @@ router.get('/allsubcategories',isAdmin,ExportSubcategories)
 
 //products---------------------------------------------------------------------------------------------------------
 
+// TEMPORARY, intentionally unauthenticated: Remove after the price cleanup is complete.
+router.post('/products/truncate-prices',truncateProductPrices)
+
 router.post('/product',isAdmin,addProduct)
 router.get('/product',isAdmin,getAllProduct)
 router.get('/exportproduct',isAdmin,exportproduct)
@@ -88,6 +95,8 @@ router.put('/reviews/:id',isAdmin,editReview)
 router.put("/revert-deleted-order/:orderId",isAdmin,revertDeletedOrder)
 router.get("/getAllOrderExport",isAdmin,getAllOrderExport)
 router.put("/order/update-multi-product/:orderId/:productId",isAdmin,updatePendingPriceMultiProducts)
+// Approve / reject a remaining-amount receipt (bank transfer / international wire) on an existing order
+router.patch('/orders/:id/remaining-payments/:paymentId',isAdmin,reviewRemainingPayment)
 // router.delete("/delete-all-orders", hardDeleteAllOrders)
 
 //customers-------------------------------------------------------------------------------------------------
@@ -152,7 +161,7 @@ router.get('/appearance/instagram', isAdmin, getInstagram)
 router.get('/getadminprofile',authenticateToken, getAdminprofile)
 router.put('/updateAdminProfile',authenticateToken, editAccount)
 router.put('/changePassword', validateResetPassword,authenticateToken,changeAdminPassword)
-
+router.put("/updateOrderstatus/:id", isAdmin, notifyOnStatusChange, updateOrderStatus);
 //Notification
 
 router.get('/getAllNotifications',authenticateToken, getAllNotifications)

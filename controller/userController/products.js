@@ -88,9 +88,10 @@ export function calculatePrice(pricing, discount, goldrate) {
   const sellingPrice = total - (total * discountPercentage) / 100;
   // console.log('sellingPrice', sellingPrice);
 
+  // Keep calculation precision and truncate only the final INR prices.
   return {
-    totalPrice: total,
-    sellingPrice: sellingPrice,
+    totalPrice: Math.trunc(total),
+    sellingPrice: Math.trunc(sellingPrice),
     discountPercentage,
     makingCharges,
     gst

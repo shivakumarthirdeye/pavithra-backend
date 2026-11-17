@@ -3,3 +3,5 @@ logs/
 .env
 .env.*
 *.pem
+# Firebase service account credentials
+*firebase-admin*.json

@@ -6,7 +6,8 @@ import {
   sendOtpEmail,
   storeOtp,
   verifyOtp,
-  verifyPhoneOtp,
+  verifyPhoneOtpDetailed,
+  isPhoneOtpExpiredStatus,
 } from "../../services/otpService.js";
 
 import CustomError from "../../utils/customError.js";
@@ -557,31 +558,16 @@ export const register = async (
     // --------------------------------------------------------
 
     await Otp.deleteMany({
-      $or: [
-        {
-          phone:
-            normalizedPhone,
-
-          type:
-            "USER",
-
-          purpose:
-            "SIGNUP",
-        },
-
-        {
-          phone:
-            toE164(
-              normalizedPhone
-            ),
-
-          type:
-            "USER",
-
-          purpose:
-            "SIGNUP",
-        },
-      ],
+      phone: {
+        $in:
+          getPhoneVariants(
+            normalizedPhone
+          ),
+      },
+      type:
+        "USER",
+      purpose:
+        "SIGNUP",
     });
 
 
@@ -917,18 +903,25 @@ export const verifyPhoneOtpController =
       // Verify using the same phone value stored during signup
       // ------------------------------------------------------
 
-      const isValid =
-        await verifyPhoneOtp(
+      const otpVerification =
+        await verifyPhoneOtpDetailed(
           normalizedPhone,
           otp.trim(),
           "SIGNUP"
         );
 
 
-      if (!isValid) {
+      if (!otpVerification.valid) {
+        const message =
+          isPhoneOtpExpiredStatus(
+            otpVerification.status
+          )
+            ? "OTP expired. Please request a new code."
+            : "Invalid OTP. Please enter the latest code we sent.";
+
         return next(
           new CustomError(
-            "Invalid or expired OTP",
+            message,
             400
           )
         );
@@ -1219,31 +1212,16 @@ export const resendOtpForRegistration =
       // ------------------------------------------------------
 
       await Otp.deleteMany({
-        $or: [
-          {
-            phone:
-              normalizedPhone,
-
-            type:
-              "USER",
-
-            purpose:
-              "SIGNUP",
-          },
-
-          {
-            phone:
-              toE164(
-                normalizedPhone
-              ),
-
-            type:
-              "USER",
-
-            purpose:
-              "SIGNUP",
-          },
-        ],
+        phone: {
+          $in:
+            getPhoneVariants(
+              normalizedPhone
+            ),
+        },
+        type:
+          "USER",
+        purpose:
+          "SIGNUP",
       });
 
 
@@ -1725,31 +1703,16 @@ export const loginWithPhone =
       // ------------------------------------------------------
 
       await Otp.deleteMany({
-        $or: [
-          {
-            phone:
-              normalizedPhone,
-
-            type:
-              "USER",
-
-            purpose:
-              "LOGIN",
-          },
-
-          {
-            phone:
-              toE164(
-                normalizedPhone
-              ),
-
-            type:
-              "USER",
-
-            purpose:
-              "LOGIN",
-          },
-        ],
+        phone: {
+          $in:
+            getPhoneVariants(
+              normalizedPhone
+            ),
+        },
+        type:
+          "USER",
+        purpose:
+          "LOGIN",
       });
 
 
@@ -1923,22 +1886,30 @@ export const verifyLoginWithPhone =
       // Verify LOGIN OTP
       // ------------------------------------------------------
 
-      const isValid =
-        await verifyPhoneOtp(
+      const otpVerification =
+        await verifyPhoneOtpDetailed(
           normalizedPhone,
           String(otp).trim(),
           "LOGIN"
         );
 
 
-      if (!isValid) {
+      if (!otpVerification.valid) {
         console.log(
-          "[PHONE LOGIN] INVALID OTP"
+          "[PHONE LOGIN] OTP VERIFY FAILED",
+          otpVerification.status
         );
+
+        const message =
+          isPhoneOtpExpiredStatus(
+            otpVerification.status
+          )
+            ? "OTP expired. Please request a new code."
+            : "Invalid OTP. Please enter the latest code we sent.";
 
         return next(
           new CustomError(
-            "Invalid or expired OTP",
+            message,
             400
           )
         );
@@ -2087,31 +2058,16 @@ export const resendOtpForLogin =
       // ------------------------------------------------------
 
       await Otp.deleteMany({
-        $or: [
-          {
-            phone:
-              normalizedPhone,
-
-            type:
-              "USER",
-
-            purpose:
-              "LOGIN",
-          },
-
-          {
-            phone:
-              toE164(
-                normalizedPhone
-              ),
-
-            type:
-              "USER",
-
-            purpose:
-              "LOGIN",
-          },
-        ],
+        phone: {
+          $in:
+            getPhoneVariants(
+              normalizedPhone
+            ),
+        },
+        type:
+          "USER",
+        purpose:
+          "LOGIN",
       });
 
 

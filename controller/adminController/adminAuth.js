@@ -1,6 +1,7 @@
 import Admin from "../../models/adminModels/admin_model.js";
 import { sendOtpEmail } from "../../services/otpService.js";
 import { sendEmail } from "../../services/sendMail.js";
+import { EMAIL_ACCENT_STYLE, renderBrandedEmail } from "../../services/emailBranding.js";
 import { comparePassword, encryptPassword } from "../../utils/crypto.js";
 import CustomError from "../../utils/customError.js";
 import JwtService from "../../utils/jwtService.js";
@@ -78,15 +79,17 @@ export const adminForgotPass = async (req, res, next) => {
 
     const token = crypto.randomBytes(20).toString('hex');
 
-    const html = `
-  <p>Please click on the link below to reset your password:</p>
-  <p>
-    <a href="${process.env.WEBSITE_BASE_URL}/login/resetPassword/${token}">
-      Reset Password
-    </a>
-  </p>
-  <p>This link will expire in 1 hour.</p>
-`;
+    const html = renderBrandedEmail({
+        content: `
+            <p>Please click on the link below to reset your password:</p>
+            <p>
+                <a href="${process.env.WEBSITE_BASE_URL}/login/resetPassword/${token}" style="${EMAIL_ACCENT_STYLE} display: inline-block; padding: 10px 20px; border-radius: 3px; color: #222222; font-weight: 600; text-decoration: underline;">
+                    Reset Password
+                </a>
+            </p>
+            <p>This link will expire in 1 hour.</p>
+        `,
+    });
     const subject = 'Your Reset Password Link';
 
     try {

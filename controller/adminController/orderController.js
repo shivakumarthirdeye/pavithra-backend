@@ -4,6 +4,7 @@ import Review from "../../models/commonModel/reviewsModel.js";
 import CustomError from "../../utils/customError.js";
 import sendResponse from "../../utils/sendResponse.js";
 import { FLOW, MTO_ALL, latestName, isMtoOnlyStatus, expandStatusFilter } from '../../utils/madeToOrderStatus.js';
+import { notifyOrderEvent, notificationTypeForStatus } from "../../services/userNotificationService.js";
 
 
 export const getOrderStatistics = async (req, res, next) => {
@@ -77,8 +78,6 @@ export const getOrderStatistics = async (req, res, next) => {
 };
 
 export const getAllOrder = async (req, res, next) => {
-    console.log('res====', res);
-
     try {
         const page = parseInt(req.query.page) || 1;
         const limit = parseInt(req.query.limit) || 10;
@@ -86,9 +85,7 @@ export const getAllOrder = async (req, res, next) => {
         const status = req.query.status || "";
         const sortBy = req.query.sortBy || "createdAt";
         const order = req.query.order === "asc" ? 1 : -1;
-        // const orderType = req.query.orderType || "";
         const filter = req.query.filter || ""
-        // const isMutlipleOrder = req.query.isMutlipleOrder
         const isMutlipleOrder = req.query.isMutlipleOrder?.toLowerCase() === 'true';
 
 
@@ -117,17 +114,9 @@ export const getAllOrder = async (req, res, next) => {
 
         const startDate = isValidDate(req.query.startDate) ? new Date(req.query.startDate) : null;
         const endDate = isValidDate(req.query.endDate) ? new Date(req.query.endDate) : null;
-        // matchConditions.status = { $in: ["PENDING", "CHARGED"] };
 
         // Initialize dynamic match conditions
         const matchConditions = { isTrashed: false, isMutlipleOrder };
-        // if (orderType) matchConditions.orderType = orderType;
-        // if (status) {
-        //     const statusArray = status.split(",");
-        //     matchConditions["products"] = {
-        //         $elemMatch: { "status.name": { $in: statusArray } }
-        //     };
-        // }
 
         if (startDate && endDate) {
             matchConditions.createdAt = { $gte: startDate, $lte: endDate };
@@ -156,7 +145,6 @@ export const getAllOrder = async (req, res, next) => {
             },
 
             // Match only the documents where the last status matches filter
-                    // Match only the documents where the last status matches filter
             ...(status
                 ? [{
                     $match: {
@@ -200,6 +188,7 @@ export const getAllOrder = async (req, res, next) => {
                     advancePaid: 1,
                     orderType: 1,
                     payment: 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW: needed for "Bank Transfer" label
                     "customer.firstName": 1,
                     "customer.lastName": 1,
                     "customer.email": 1,
@@ -208,8 +197,6 @@ export const getAllOrder = async (req, res, next) => {
                     status: "$status"
                 }
             },
-
-            // Optional: re-group by order if needed
 
             // Sort
             { $sort: { [sortBy]: order } },
@@ -343,6 +330,7 @@ export const getAllOrderWithMultipleProducts = async (req, res, next) => {
                     "orderType": 1,
                     "createdAt": 1,
                     "payment": 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW
                     "grandTotal": 1,
                     "advancePaid": 1
                 }
@@ -377,10 +365,10 @@ export const getAllOrderExport = async (req, res, next) => {
         const data = await Order.aggregate([
             { $match: matchConditions },
 
-            // 🔹 Sort by newest first
+            // Sort by newest first
             { $sort: { createdAt: -1 } },
 
-            // 🔹 Lookup User details
+            // Lookup User details
             {
                 $lookup: {
                     from: "users",
@@ -396,7 +384,7 @@ export const getAllOrderExport = async (req, res, next) => {
                 }
             },
 
-            // 🔹 Lookup Product details
+            // Lookup Product details
             {
                 $lookup: {
                     from: "products",
@@ -406,7 +394,7 @@ export const getAllOrderExport = async (req, res, next) => {
                 }
             },
 
-            // 🔹 Only return necessary fields
+            // Only return necessary fields
             {
                 $project: {
                     "customer.firstName": 1,
@@ -417,6 +405,7 @@ export const getAllOrderExport = async (req, res, next) => {
                     "status": { $arrayElemAt: ["$products.status", -1] },
                     "createdAt": 1,
                     "payment": 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW
                     "grandTotal": 1,
                     "advancePaid": 1,
                 }
@@ -448,21 +437,6 @@ export const getorderDetails = async (req, res, next) => {
         return next(new CustomError("Failed to fetch order details", 500));
     }
 };
-
-// Alert >> Use only if you're damn sure you want to delete all orders
-// export const hardDeleteAllOrders = async (req, res, next) => {
-//     try {
-//         const result = await Order.deleteMany({});
-
-//         return sendResponse(res, 200, {
-//             message: `${result.deletedCount} orders permanently deleted.`
-//         });
-//     } catch (err) {
-//         console.error("Hard delete failed:", err);
-//         return next(new CustomError("Failed to hard delete orders", 500));
-//     }
-// };
-
 
 
 export const trashOrder = async (req, res, next) => {
@@ -505,8 +479,6 @@ export const getAllTrashedOrder = async (req, res, next) => {
         const status = req.query.status || "";
         const sortBy = req.query.sortBy || "createdAt";
         const order = req.query.order === "asc" ? 1 : -1;
-        // const orderType = req.query.orderType || "";
-
 
         // Function to check if a date is valid
         const isValidDate = (date) => !isNaN(new Date(date).getTime());
@@ -517,8 +489,6 @@ export const getAllTrashedOrder = async (req, res, next) => {
 
         // Initialize dynamic match conditions
         const matchConditions = { isTrashed: true };
-        // if (orderType) matchConditions.orderType = orderType;
-        // if (search) matchConditions._id = parseInt(search);;
         if (status) matchConditions.status = status;
 
         if (startDate && endDate) {
@@ -532,7 +502,7 @@ export const getAllTrashedOrder = async (req, res, next) => {
         const data = await Order.aggregate([
             { $match: matchConditions },
 
-            // 🔹 Lookup User details (Only fetch name & email)
+            // Lookup User details (Only fetch name & email)
             {
                 $lookup: {
                     from: "users",  // Ensure collection name is lowercase
@@ -548,7 +518,7 @@ export const getAllTrashedOrder = async (req, res, next) => {
                 }
             },
 
-            // 🔹 Lookup Product details (Only fetch product name)
+            // Lookup Product details (Only fetch product name)
             {
                 $lookup: {
                     from: "products",  // Ensure collection name is lowercase
@@ -565,20 +535,20 @@ export const getAllTrashedOrder = async (req, res, next) => {
                     }
                 }]
                 : []),
-            // 🔹 Project only necessary fields
+            // Project only necessary fields
             {
                 $project: {
                     "customer.firstName": 1,
                     "customer.lastName": 1,
                     "customer.email": 1,
-                    "productDetails.productName": 1,  // Assuming Product has a `name` field
+                    "productDetails.productName": 1,
                     "orderType": 1,
                     "status": 1,
                     "createdAt": 1,
                     "payment": 1,
+                    "bankTransfer.verificationStatus": 1,   // NEW
                     "grandTotal": 1,
                     "advancePaid": 1,
-
                 }
             },
 
@@ -603,143 +573,217 @@ export const getAllTrashedOrder = async (req, res, next) => {
 };
 
 
-// export const updateOrderStatus = async (req, res, next) => {
-//     const { id } = req.params;
-//     const { status, orderType } = req.body;  // status should be a valid enum value
 
-//     try {
-
-
-//         let data = await Order.findById(id);
-
-//         let products = data.products;
-//         let updatedProduct = products.map((product) => {
-//             if (product.orderType !== orderType) {
-//                 return product
-//             } else if (product.orderType === orderType) {
-//                 let productClone = product;
-//                 if (productClone.status > 0) {
-//                     productClone.status.push({
-//                         name: status,
-//                         date: Date.now()
-//                     })
-//                 } else {
-//                     productClone.status = [
-//                         {
-//                             name: status,
-//                             date: Date.now()
-//                         }
-//                     ]
-//                 }
-
-//                 return productClone
-//             }
-//         })
-
-//         data.products = updatedProduct;
-//         data.save();
-
-
-//         if (!data) {
-//             return next(new CustomError("Order not found", 404));
-//         }
-
-//         return sendResponse(res, 200, { message: "Updated successfully", data });
-
-//     } catch (err) {
-//         console.error(err);
-//         return next(new CustomError("An error occurred while updating the order", 500));
-//     }
-// };
-
-
-
-// export const updatePendingPrice = async (req, res, next) => {
-//     const { id } = req.params
-//     const { weigthStatus, extraWeight, pendingAmount, customerNote } = req.body
-//     try {
-
-//         const order = await Order.findById(id)
-
-
-
-//         const data = await Order.findByIdAndUpdate(id, {
-//             $set: {
-
-//                 weigthStatus,
-//                 extraWeight,
-//                 pendingAmount,
-//                 customerNote
-//             }
-//         }, { new: true })
-
-//         if (!data) {
-//             return next(new CustomError('order not found', 404))
-//         }
-//         return sendResponse(res, 200, { message: 'updated successfully', data })
-
-//     } catch (err) {
-//         console.log(err);
-//         return next(new CustomError())
-//     }
-// }
 export const updateOrderStatus = async (req, res, next) => {
     const { id } = req.params;
     const { status, orderType } = req.body;
 
     try {
-        const validStatuses = ["NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP"];
-        if (!validStatuses.includes(status)) {
-            return next(new CustomError("Invalid status value", 400));
+        const regularStatuses = [
+            "NEW",
+            "PROCESSING",
+            "SHIPPED",
+            "DELIVERED",
+            "CONFIRMED",
+            "READY TO SHIP"
+        ];
+
+        if (!status || typeof status !== "string") {
+            return next(new CustomError("Status is required", 400));
         }
 
         const order = await Order.findById(id);
+
         if (!order) {
             return next(new CustomError("Order not found", 404));
         }
 
+        // Find products belonging to the selected order type.
+        const matching = order.products.filter(
+            (product) => product.orderType === orderType
+        );
+
+        if (!matching.length) {
+            return next(
+                new CustomError(
+                    "No products found for the selected order type",
+                    400
+                )
+            );
+        }
+
+        // Identify made-to-order products.
+        // DELIVERED and CANCELLED are shared/ambiguous statuses,
+        // so identify their flow using order type or tracking history.
+        const mtoSpecificStatuses = FLOW.filter(
+            (value) => value !== "DELIVERED"
+        );
+
+        const isMadeToOrderType = (value) =>
+            typeof value === "string" &&
+            /made.?to.?order|\bmto\b/i.test(value);
+
+        const hasMtoHistory = matching.some((product) =>
+            (product.status || []).some((entry) =>
+                mtoSpecificStatuses.includes(entry.name)
+            )
+        );
+
+        const isMto =
+            mtoSpecificStatuses.includes(status) ||
+            isMadeToOrderType(orderType) ||
+            matching.some((product) =>
+                isMadeToOrderType(product.orderType)
+            ) ||
+            hasMtoHistory;
+
+        // Validate status according to the product flow.
+        const validStatuses = isMto
+            ? MTO_ALL
+            : regularStatuses;
+
+        if (!validStatuses.includes(status)) {
+            return next(
+                new CustomError(
+                    `Invalid ${isMto ? "made-to-order" : "regular"} order status: ${status}`,
+                    400
+                )
+            );
+        }
+
+        // Check whether the selected status actually changes.
+        const statusChanged = matching.some((product) => {
+            const history = product.status || [];
+            const latest = history[history.length - 1]?.name;
+
+            return isMto
+                ? latestName(history) !== status
+                : latest !== status;
+        });
+
+        const productLabel =
+            matching.length > 1
+                ? `${matching[0].productName} +${matching.length - 1} more`
+                : matching[0]?.productName;
+
+        // Update only matching products.
         const updatedProducts = order.products.map((product) => {
-            if (product.orderType !== orderType) return product;
-
-            if (product.status[product.status.length - 1].name === status) return product;
-
-            const statusSeq = ["NEW", "PROCESSING", "SHIPPED", "DELIVERED"];
-
-            const statusIndex = statusSeq.findIndex((value) => value === status);
-            const unMarkedStatus = statusSeq.slice(statusIndex + 1);
-
-            let orderStatusClone = [...product.status];
-
-            for (let i = 0; i < unMarkedStatus.length; i++) {
-                let unMarked = unMarkedStatus[i];
-
-                const markedStatusIndex = orderStatusClone.findIndex((item) => item.name === unMarked);
-
-                if (markedStatusIndex !== -1) {
-                    orderStatusClone.splice(markedStatusIndex, 1);
-                }
+            if (product.orderType !== orderType) {
+                return product;
             }
 
-            const currentStatusMap = orderStatusClone.filter((value) => value.name === status);
+            const currentStatuses = Array.isArray(product.status)
+                ? [...product.status]
+                : [];
 
-            for (let i = 0; i < currentStatusMap.length; i++) {
-                let unMarked = currentStatusMap[i];
+            const latest =
+                currentStatuses[currentStatuses.length - 1]?.name;
 
-                const markedStatusIndex = orderStatusClone.findIndex((item) => item.name === unMarked.name);
-
-                if (markedStatusIndex !== -1) {
-                    orderStatusClone.splice(markedStatusIndex, 1);
-                }
+            // Avoid duplicate status entries.
+            if (
+                isMto
+                    ? latestName(currentStatuses) === status
+                    : latest === status
+            ) {
+                return product;
             }
 
-            console.log("orderStatus----", [...orderStatusClone, { name: status, date: new Date() }])
+            let updatedStatus;
 
+            if (isMto) {
+                // MADE-TO-ORDER FLOW
+                if (status === "CANCELLED") {
+                    updatedStatus = [
+                        ...currentStatuses,
+                        {
+                            name: "CANCELLED",
+                            date: new Date()
+                        }
+                    ];
+                } else {
+                    const selectedIndex = FLOW.indexOf(status);
 
-            // Add new status entry with current timestamp (even if same status exists)
-            const updatedStatus = [
-                ...orderStatusClone,
-                { name: status, date: new Date() }
-            ];
+                    // Remove the selected status and all later
+                    // known flow statuses, allowing backward corrections.
+                    const previousStatuses = currentStatuses.filter(
+                        (entry) => {
+                            const normalizedName = latestName([entry]);
+                            const existingIndex = FLOW.indexOf(
+                                normalizedName
+                            );
+
+                            // Preserve unrelated/unknown history.
+                            return (
+                                existingIndex === -1 ||
+                                existingIndex < selectedIndex
+                            );
+                        }
+                    );
+
+                    updatedStatus = [
+                        ...previousStatuses,
+                        {
+                            name: status,
+                            date: new Date()
+                        }
+                    ];
+                }
+            } else {
+                // REGULAR READY-TO-SHIP FLOW
+                // Preserve the original status update behavior.
+                const statusSeq = [
+                    "NEW",
+                    "PROCESSING",
+                    "SHIPPED",
+                    "DELIVERED"
+                ];
+
+                const statusIndex = statusSeq.indexOf(status);
+                const unMarkedStatus = statusSeq.slice(statusIndex + 1);
+
+                let orderStatusClone = [...currentStatuses];
+
+                for (const unMarked of unMarkedStatus) {
+                    const markedStatusIndex =
+                        orderStatusClone.findIndex(
+                            (item) => item.name === unMarked
+                        );
+
+                    if (markedStatusIndex !== -1) {
+                        orderStatusClone.splice(
+                            markedStatusIndex,
+                            1
+                        );
+                    }
+                }
+
+                // Remove an existing occurrence of the selected status.
+                const currentStatusMap = orderStatusClone.filter(
+                    (value) => value.name === status
+                );
+
+                for (const unMarked of currentStatusMap) {
+                    const markedStatusIndex =
+                        orderStatusClone.findIndex(
+                            (item) => item.name === unMarked.name
+                        );
+
+                    if (markedStatusIndex !== -1) {
+                        orderStatusClone.splice(
+                            markedStatusIndex,
+                            1
+                        );
+                    }
+                }
+
+                updatedStatus = [
+                    ...orderStatusClone,
+                    {
+                        name: status,
+                        date: new Date()
+                    }
+                ];
+            }
 
             return {
                 ...product.toObject(),
@@ -747,15 +791,57 @@ export const updateOrderStatus = async (req, res, next) => {
             };
         });
 
+        // Save updated product tracking history.
         order.products = updatedProducts;
+
         await order.save();
 
-        return sendResponse(res, 200, { message: "Status updated", order });
+        // CUSTOMER NOTIFICATION
+        // Notification failures must not interrupt the admin update.
+        try {
+            const notificationType = notificationTypeForStatus(
+                status,
+                orderType
+            );
+
+            if (statusChanged && notificationType) {
+                notifyOrderEvent(
+                    notificationType,
+                    order,
+                    {
+                        product: productLabel
+                    }
+                ).catch((error) => {
+                    console.error(
+                        "[user-notification] unexpected:",
+                        error?.message
+                    );
+                });
+            }
+        } catch (notifyErr) {
+            console.error(
+                "[user-notification] skipped:",
+                notifyErr?.message
+            );
+        }
+
+        return sendResponse(res, 200, {
+            message: "Status updated successfully",
+            order
+        });
+
     } catch (err) {
-        console.error(err);
-        return next(new CustomError("Failed to update order status", 500));
+        console.error("updateOrderStatus error:", err);
+
+        return next(
+            new CustomError(
+                "Failed to update order status",
+                500
+            )
+        );
     }
 };
+
 export const updatePendingPrice = async (req, res, next) => {
     const { id } = req.params;
     const { weigthStatus, extraWeight, pendingAmount, customerNote } = req.body;
@@ -810,23 +896,23 @@ export const updatePendingPriceMultiProducts = async (req, res, next) => {
 
         if (!product) return next(new CustomError('Product not found in the order', 404));
 
-        // ✅ Sanitize and convert types
+        // Sanitize and convert types
         const parsedExtraWeight = parseFloat(extraWeight || 0);
         const parsedPendingAmount = parseFloat(pendingAmount || 0);
 
-        // ✅ Update the product's pendingAmount
+        // Update the product's pendingAmount
         if (weigthStatus === "INCREASED") {
             product.pendingAmount = (product.pendingAmount || 0) + parsedPendingAmount;
         } else {
             product.pendingAmount = Math.max(0, (product.pendingAmount || 0) - parsedPendingAmount);
         }
 
-        // ✅ Update other product fields
+        // Update other product fields
         product.weigthStatus = weigthStatus;
         product.extraWeight = parsedExtraWeight;
         product.customerNote = customerNote;
 
-        // ✅ Recalculate pendingAmount and totals for the entire order
+        // Recalculate pendingAmount and totals for the entire order
         const totalPendingAmount = order.products.reduce((sum, p) => {
             return sum + parseFloat(p.pendingAmount || 0);
         }, 0);
@@ -834,23 +920,13 @@ export const updatePendingPriceMultiProducts = async (req, res, next) => {
         order.pendingAmount = totalPendingAmount;
         console.log('totalPendingAmount', totalPendingAmount);
 
-
-        // You can also recompute product.totalPrice here if needed (e.g., extraWeight based pricing)
-
         if (weigthStatus === "INCREASED") {
             product.totalPrice += parsedPendingAmount;
         } else {
             product.totalPrice = Math.max(0, product.totalPrice - parsedPendingAmount);
         }
 
-
-        // ✅ Update total and grandTotal logic
-        // const totalPrice = order.products.reduce((p) => {
-        //     return parseFloat(p.totalPrice || 0)
-        // })
-        // product.totalPrice = totalPrice + totalPendingAmount;
         console.log("totalPrice", product.totalPrice);
-
 
         const subTotal = order.products.reduce((sum, p) => {
             return sum + parseFloat(p.totalPrice || 0);

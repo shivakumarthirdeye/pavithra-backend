@@ -91,11 +91,13 @@ const saveCheckoutDetailsToUser = async ({
     shippingAddress,
     panNumber,
     panImage,
+    dlNumber,
+    dlImage,
 }) => {
     try {
-        const user = await User.findById(userId).select(
-            "billingAddress shippingAddress panNumber panImage"
-        );
+      const user = await User.findById(userId).select(
+    "billingAddress shippingAddress panNumber panImage dlNumber dlImage"
+);
 
         if (!user) {
             console.warn(
@@ -140,17 +142,30 @@ const saveCheckoutDetailsToUser = async ({
             push.shippingAddress = shippingAddress;
         }
 
-        /* --------------------------------------------------------
-           PAN
-        -------------------------------------------------------- */
 
-        if (panNumber) {
-            set.panNumber = panNumber;
-        }
+/* --------------------------------------------------------
+   PAN
+-------------------------------------------------------- */
 
-        if (panImage) {
-            set.panImage = panImage;
-        }
+if (panNumber) {
+    set.panNumber = panNumber;
+}
+
+if (panImage) {
+    set.panImage = panImage;
+}
+
+/* --------------------------------------------------------
+   DRIVING LICENCE
+-------------------------------------------------------- */
+
+if (dlNumber) {
+    set.dlNumber = dlNumber;
+}
+
+if (dlImage) {
+    set.dlImage = dlImage;
+}
 
         /* --------------------------------------------------------
            UPDATE
@@ -183,6 +198,7 @@ const saveCheckoutDetailsToUser = async ({
         console.error(error?.stack);
     }
 };
+
 
 /* ============================================================
    BANK DETAILS
@@ -378,7 +394,17 @@ export const createBankTransferOrder = async (req, res) => {
             "[bank-transfer] Building order for user:",
             String(req.user._id)
         );
-
+console.log('[bank-transfer] Incoming order payload:', {
+    userId: String(req.user._id),
+    bodyKeys: Object.keys(req.body || {}),
+    productsIsArray: Array.isArray(req.body?.products),
+    productsCount: Array.isArray(req.body?.products)
+        ? req.body.products.length
+        : 0,
+    productIds: Array.isArray(req.body?.products)
+        ? req.body.products.map(item => item?.productId)
+        : [],
+});
         const builtOrder = await buildOrderFromCart(req);
 
         if (!builtOrder) {
@@ -510,6 +536,9 @@ export const createBankTransferOrder = async (req, res) => {
 
                 panImage:
                     orderFields.panImage,
+
+                    dlNumber: orderFields.dlNumber,
+dlImage: orderFields.dlImage,
             });
         }
 
@@ -1309,3 +1338,72 @@ export const adminRejectBankTransfer = async (
         });
     }
 };
+
+/* ============================================================
+   ADMIN - RETURN REJECTED TRANSFER TO PENDING
+   ============================================================ */
+
+/**
+ * PATCH /api/admin/bank-transfer/orders/:id/pending
+ *
+ * Allows an admin to change:
+ * REJECTED -> PENDING_VERIFICATION
+ *
+ * A verified payment cannot be downgraded.
+ */
+export const adminResetBankTransferToPending = async (
+    req,
+    res
+) => {
+    try {
+        const order = await Order.findOne({
+            _id: req.params.id,
+            "payment.method": "BANK_TRANSFER",
+            "bankTransfer.verificationStatus": "REJECTED",
+        });
+
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message:
+                    "Only a rejected bank transfer can be returned to pending verification.",
+            });
+        }
+
+        // Reset the verification decision.
+        order.bankTransfer.verificationStatus =
+            "PENDING_VERIFICATION";
+
+        order.bankTransfer.rejectionReason = undefined;
+        order.bankTransfer.verifiedBy = undefined;
+        order.bankTransfer.verifiedAt = undefined;
+        order.bankTransfer.amountReceived = undefined;
+
+        await order.save();
+
+        console.log(
+            "[bank-transfer] Payment returned to PENDING_VERIFICATION:",
+            String(order._id)
+        );
+
+        return res.json({
+            success: true,
+            message:
+                "Bank transfer returned to pending verification.",
+            order,
+        });
+    } catch (error) {
+        console.error(
+            "[bank-transfer] adminResetBankTransferToPending:",
+            error
+        );
+
+        console.error(error?.stack);
+
+        return res.status(500).json({
+            success: false,
+            message: "Server error",
+        });
+    }
+};
+

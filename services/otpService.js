@@ -3,7 +3,13 @@ import crypto from "crypto";
 
 import Otp from "../models/commonModel/otpModel.js";
 
+<<<<<<< HEAD
 import { sendEmail } from "./sendMail.js";
+=======
+import {sendEmail} from "./sendMail.js";
+import { EMAIL_ACCENT_STYLE, EMAIL_THEME_FALLBACK, renderBrandedEmail } from "./emailBranding.js";
+
+>>>>>>> origin/main
 
 // ============================================================
 // OTP CONFIGURATION
@@ -14,6 +20,109 @@ const OTP_EXPIRATION_MINUTES = 10;
 const OTP_EXPIRATION_MS =
   OTP_EXPIRATION_MINUTES * 60 * 1000;
 
+<<<<<<< HEAD
+=======
+const PHONE_OTP_STATUS = {
+  VERIFIED: "VERIFIED",
+  EXPIRED: "EXPIRED",
+  NOT_FOUND: "NOT_FOUND",
+  MISSING_FIELDS: "MISSING_FIELDS",
+};
+
+
+const uniqueTruthy = (values) => {
+  return [
+    ...new Set(
+      values.filter(Boolean)
+    ),
+  ];
+};
+
+
+const getPhoneLookupValues = (phone) => {
+  const rawPhone =
+    typeof phone === "string"
+      ? phone.trim()
+      : "";
+
+  const digits =
+    rawPhone.replace(/\D/g, "");
+
+  if (!digits) {
+    return rawPhone ? [rawPhone] : [];
+  }
+
+  let localPhone = "";
+
+  if (digits.length === 10) {
+    localPhone = digits;
+  } else if (
+    digits.length === 11 &&
+    digits.startsWith("0")
+  ) {
+    localPhone = digits.substring(1);
+  } else if (
+    digits.length === 12 &&
+    digits.startsWith("91")
+  ) {
+    localPhone = digits.substring(2);
+  }
+
+  const webPhone =
+    localPhone
+      ? `91${localPhone}`
+      : digits;
+
+  return uniqueTruthy([
+    rawPhone,
+    digits,
+    localPhone,
+    localPhone ? `0${localPhone}` : "",
+    webPhone,
+    webPhone ? `+${webPhone}` : "",
+  ]);
+};
+
+
+const getRecordCreatedTime = (record) => {
+  const createdAtTime =
+    record?.createdAt
+      ? new Date(record.createdAt).getTime()
+      : NaN;
+
+  if (Number.isFinite(createdAtTime)) {
+    return createdAtTime;
+  }
+
+  if (
+    record?._id &&
+    typeof record._id.getTimestamp === "function"
+  ) {
+    return record._id.getTimestamp().getTime();
+  }
+
+  return Date.now();
+};
+
+
+const getRecordExpirationTime = (record) => {
+  const expiresAtTime =
+    record?.expiresAt
+      ? new Date(record.expiresAt).getTime()
+      : NaN;
+
+  if (Number.isFinite(expiresAtTime)) {
+    return expiresAtTime;
+  }
+
+  return (
+    getRecordCreatedTime(record) +
+    OTP_EXPIRATION_MS
+  );
+};
+
+
+>>>>>>> origin/main
 // ============================================================
 // GENERATE EMAIL OTP
 // ============================================================
@@ -56,6 +165,7 @@ export const storeOtp = async (email, otp) => {
 // ============================================================
 
 export const sendOtpEmail = async (email, otp) => {
+<<<<<<< HEAD
   const html = `
     <div style="font-family: 'Roboto', sans-serif; width: 100%;">
       <div
@@ -79,38 +189,34 @@ export const sendOtpEmail = async (email, otp) => {
         </a>
       </div>
 
+=======
+  const html = renderBrandedEmail({
+    content: `
+>>>>>>> origin/main
       <p>
         Thank you for choosing Pavithra Jewels.
         Your OTP code is ${otp}.
         It is valid for 10 minutes.
       </p>
 
-      <div
-        style="
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 100%;
-        "
-      >
-        <div
-          style="
-            background: #5AB2FF;
-            color: white;
-            width: fit-content;
-            border-radius: 3px;
-            padding: 5px 10px;
-            font-size: 1.4em;
-          "
-        >
-          ${otp}
-        </div>
-      </div>
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin: 20px auto;">
+        <tr>
+          <td bgcolor="${EMAIL_THEME_FALLBACK}" style="${EMAIL_ACCENT_STYLE} color: #222222; border-radius: 3px; padding: 10px 20px; font-size: 1.4em; font-weight: 600; text-align: center;">
+            ${otp}
+          </td>
+        </tr>
+      </table>
 
       <p>Regards,</p>
       <p>Pavithra Jewels</p>
+<<<<<<< HEAD
     </div>
   `;
+=======
+
+    `,
+  });
+>>>>>>> origin/main
 
   const subject = "Your OTP Code";
 
@@ -193,6 +299,7 @@ export const verifyPhoneOtp = async (
   otp,
   purpose
 ) => {
+<<<<<<< HEAD
   if (
     !phone ||
     otp === undefined ||
@@ -209,6 +316,62 @@ export const verifyPhoneOtp = async (
   const submittedOtp = String(otp).trim();
 
   if (!/^\d{6}$/.test(submittedOtp)) {
+=======
+  const result =
+    await verifyPhoneOtpDetailed(
+      phone,
+      otp,
+      purpose
+    );
+
+  return result.valid;
+};
+
+
+export const verifyPhoneOtpDetailed = async (
+  phone,
+  otp,
+  purpose
+) => {
+  console.log(
+    "[VERIFY PHONE OTP]",
+    {
+      phone,
+      otp,
+      purpose,
+    }
+  );
+
+  const otpValue =
+    String(otp).trim();
+
+  if (!phone || !otpValue || !purpose) {
+    return {
+      valid: false,
+      status: PHONE_OTP_STATUS.MISSING_FIELDS,
+    };
+  }
+
+  const phoneLookupValues =
+    getPhoneLookupValues(phone);
+
+  // ----------------------------------------------------------
+  // Find latest OTP record for this phone and purpose.
+  // ----------------------------------------------------------
+
+  const record = await Otp.findOne({
+    phone: {
+      $in: phoneLookupValues,
+    },
+    type: "USER",
+    purpose,
+  }).sort({
+    createdAt: -1,
+    _id: -1,
+  });
+
+  if (!record) {
+>>>>>>> origin/main
     console.log(
       "[VERIFY PHONE OTP] Invalid OTP format"
     );
@@ -223,7 +386,21 @@ export const verifyPhoneOtp = async (
       "[VERIFY PHONE OTP] Invalid phone format"
     );
 
-    return false;
+    return {
+      valid: false,
+      status: PHONE_OTP_STATUS.NOT_FOUND,
+    };
+  }
+
+  if (record.otp !== otpValue) {
+    console.log(
+      "[VERIFY PHONE OTP] OTP does not match latest record"
+    );
+
+    return {
+      valid: false,
+      status: PHONE_OTP_STATUS.NOT_FOUND,
+    };
   }
 
   // ----------------------------------------------------------
@@ -277,7 +454,11 @@ export const verifyPhoneOtp = async (
   // ----------------------------------------------------------
 
   const otpExpirationTime =
+<<<<<<< HEAD
     createdAtTime + OTP_EXPIRATION_MS;
+=======
+    getRecordExpirationTime(record);
+>>>>>>> origin/main
 
   if (Date.now() >= otpExpirationTime) {
     console.log(
@@ -288,7 +469,10 @@ export const verifyPhoneOtp = async (
       _id: record._id,
     });
 
-    return false;
+    return {
+      valid: false,
+      status: PHONE_OTP_STATUS.EXPIRED,
+    };
   }
 
   // ----------------------------------------------------------
@@ -320,6 +504,19 @@ export const verifyPhoneOtp = async (
     "[VERIFY PHONE OTP] OTP verified successfully"
   );
 
+<<<<<<< HEAD
   return true;
 };
 
+=======
+  return {
+    valid: true,
+    status: PHONE_OTP_STATUS.VERIFIED,
+  };
+};
+
+
+export const isPhoneOtpExpiredStatus = (status) => {
+  return status === PHONE_OTP_STATUS.EXPIRED;
+};
+>>>>>>> origin/main

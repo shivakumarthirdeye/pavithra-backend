@@ -6,6 +6,46 @@ import Review from "../../models/commonModel/reviewsModel.js";
 import GoldRate from "../../models/adminModels/goldRateModel.js";
 import { calculatePrice } from "../userController/products.js";
 
+// TEMPORARY: Remove this handler and its route after the price cleanup is complete.
+export const truncateProductPrices = async (req, res, next) => {
+    try {
+        const result = await Product.updateMany(
+            {
+                $expr: {
+                    $cond: [
+                        { $isNumber: "$pricing.finalSalePrice.value" },
+                        {
+                            $ne: [
+                                "$pricing.finalSalePrice.value",
+                                { $trunc: ["$pricing.finalSalePrice.value", 0] }
+                            ]
+                        },
+                        false
+                    ]
+                }
+            },
+            [
+                {
+                    $set: {
+                        "pricing.finalSalePrice.value": {
+                            $trunc: ["$pricing.finalSalePrice.value", 0]
+                        }
+                    }
+                }
+            ]
+        );
+
+        return sendResponse(res, 200, {
+            message: "Product prices truncated successfully",
+            matchedCount: result.matchedCount,
+            modifiedCount: result.modifiedCount
+        });
+    } catch (err) {
+        console.error("Error truncating product prices:", err);
+        return next(new CustomError("Failed to truncate product prices", 500));
+    }
+};
+
 export const addProduct = async (req, res, next) => {
     const { inventory } = req.body
     try {

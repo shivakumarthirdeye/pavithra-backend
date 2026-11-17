@@ -39,6 +39,12 @@ const orderSchema = new Schema({
     },
     panImage: { type: String },
     panNumber: { type: String },
+
+    // International checkout driving licence details
+    dlImage: { type: String },
+    dlNumber: { type: String },
+    dlFileName: { type: String },
+    dlFileType: { type: String },
     gstIN: { type: String },
     companyName: { type: String },
     products: [
@@ -83,11 +89,11 @@ const orderSchema = new Schema({
                     {
                         name: {
                             type: String,
-                         enum: [
-  "NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP",
-  "NEW ORDER PLACED", "50% ADVANCE PAID", "PRODUCT READY",
-  "FULL PAYMENT RECEIVED", "OUT FOR DELIVERY", "CANCELLED"
-],
+                            enum: [
+                                "NEW", "PROCESSING", "SHIPPED", "DELIVERED", "CONFIRMED", "READY TO SHIP",
+                                "NEW ORDER PLACED", "50% ADVANCE PAID", "PRODUCT READY",
+                                "FULL PAYMENT RECEIVED", "OUT FOR DELIVERY", "CANCELLED"
+                            ],
                             default: "NEW"
                         },
                         date: {
@@ -203,30 +209,139 @@ const orderSchema = new Schema({
     },
 
     // CHANGE: new optional block, only present on bank-transfer orders
+    // Bank transfer details
     bankTransfer: {
         verificationStatus: {
             type: String,
             enum: ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED']
         },
-        amountExpected: { type: Number },
-        amountReceived: { type: Number },
-        receiptUrl: { type: String },
-        referenceNumber: { type: String },
-        remarks: { type: String },
-        submittedAt: { type: Date },
-        verifiedBy: { type: Schema.Types.ObjectId },
-        verifiedAt: { type: Date },
-        rejectionReason: { type: String },
+
+        // Currency in which the customer makes the transfer
+        currency: {
+            type: String,
+            default: 'INR'
+        },
+
+        // Expected amount in the selected transfer currency (INR, USD, etc.)
+        amountExpected: {
+            type: Number
+        },
+
+        // Original expected order payment amount in INR
+        amountExpectedINR: {
+            type: Number
+        },
+
+        // Exchange rate used when calculating the transfer amount
+        exchangeRate: {
+            type: Number
+        },
+
+        // Date and time when the exchange rate was recorded
+        exchangeRateDate: {
+            type: Date
+        },
+
+        // Actual amount received in the transfer currency
+        amountReceived: {
+            type: Number
+        },
+
+        // INR equivalent of the amount received
+        amountReceivedINR: {
+            type: Number
+        },
+
+        receiptUrl: {
+            type: String
+        },
+
+        referenceNumber: {
+            type: String
+        },
+
+        remarks: {
+            type: String
+        },
+
+        submittedAt: {
+            type: Date
+        },
+
+        verifiedBy: {
+            type: Schema.Types.ObjectId
+        },
+
+        verifiedAt: {
+            type: Date
+        },
+
+        rejectionReason: {
+            type: String
+        },
+
         history: [
             {
-                receiptUrl: String,
-                referenceNumber: String,
-                submittedAt: Date,
-                rejectionReason: String
+                receiptUrl: {
+                    type: String
+                },
+
+                referenceNumber: {
+                    type: String
+                },
+
+                submittedAt: {
+                    type: Date
+                },
+
+                rejectionReason: {
+                    type: String
+                }
             }
         ]
-    }
+    },
 
+    // CHANGE: payments made later against the remaining (pending) amount of
+    // THIS order. Bank transfer / international wire entries start as
+    // PENDING_VERIFICATION and are approved or rejected by an admin.
+    // HDFC / Razorpay entries are added as VERIFIED once the gateway confirms.
+    // Existing orders simply have an empty array.
+    remainingPayments: [
+        {
+            method: {
+                type: String,
+                enum: ['HDFC', 'RAZORPAY', 'BANK_TRANSFER', 'INTERNATIONAL_WIRE']
+            },
+            amount: {
+                type: Number,
+                required: true
+            },
+            receiptUrl: {
+                type: String
+            },
+            referenceNumber: {
+                type: String
+            },
+            remarks: {
+                type: String
+            },
+            reviewNote: {
+                type: String
+            },
+            status: {
+                type: String,
+                enum: ['PENDING_VERIFICATION', 'VERIFIED', 'REJECTED'],
+                default: 'PENDING_VERIFICATION'
+            },
+            submittedAt: {
+                type: Date,
+                default: Date.now
+            },
+            reviewedAt: {
+                type: Date
+            }
+        }
+    ]
 }, { timestamps: true })
 
 

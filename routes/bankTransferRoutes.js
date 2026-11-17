@@ -10,6 +10,7 @@ import {
     adminListBankTransfers,
     adminVerifyBankTransfer,
     adminRejectBankTransfer,
+    adminResetBankTransferToPending,
 } from "../controller/commonController/bankTransferController.js";
 
 /*
@@ -36,3 +37,8 @@ adminBankTransferRoutes.put("/details", isAdmin, updateBankDetails);
 adminBankTransferRoutes.get("/orders", isAdmin, adminListBankTransfers);
 adminBankTransferRoutes.patch("/orders/:id/verify", isAdmin, adminVerifyBankTransfer);
 adminBankTransferRoutes.patch("/orders/:id/reject", isAdmin, adminRejectBankTransfer);
+adminBankTransferRoutes.patch(
+    "/orders/:id/pending",
+    isAdmin,
+    adminResetBankTransferToPending
+);

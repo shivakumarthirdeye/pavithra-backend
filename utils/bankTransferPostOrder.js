@@ -67,10 +67,21 @@ export const runPostOrderSteps = async ({ order, userId }) => {
   }
 
   // ---------------------------------------------------------
-  // 4. CLEAR USER CART
+  // 4. CLEAR ORDERED ITEMS FROM USER CART
+  //    Only products that were actually ordered are removed,
+  //    so a Buy Now does not wipe the rest of the cart.
   // ---------------------------------------------------------
   try {
-    await Cart.deleteMany({ userId });
+    const orderedProductIds = (order?.products ?? [])
+      .map((item) => item?.productId)
+      .filter(Boolean);
+
+    if (orderedProductIds.length > 0) {
+      await Cart.deleteMany({
+        userId,
+        productId: { $in: orderedProductIds },
+      });
+    }
   } catch (err) {
     console.error("[bank-transfer] clear cart failed", err);
   }
