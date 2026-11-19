@@ -18,10 +18,17 @@ import { broadcast } from "../../config/websocket.js";
 import { publishOtpIN } from "../../utils/publiseSNS.js";
 import Otp from "../../models/commonModel/otpModel.js";
 import otpGenerator from "otp-generator";
+import {
+  parsePhone,
+  parseStoredPhone,
+  getPhoneVariants,
+  getFullPhoneVariants,
+} from "../../utils/phoneUtils.js";
 
 
 // ============================================================
 // TEST PHONE NUMBERS
+// Keys in E.164 format, e.g. "+917795330128"
 // ============================================================
 
 const TEST_PHONE_NUMBERS = {};
@@ -39,58 +46,37 @@ const normalizeEmail = (email) => {
 
 
 // ============================================================
-// WEB PHONE FORMAT
+// WEB PHONE FORMAT (ALL COUNTRIES)
 //
 // WEB SENDS:
+//
+// {
+//   phone: "7795330128",
+//   country: "IN"
+// }
+//
+// or the old format (still supported):
 //
 // {
 //   phone: "917795330128"
 // }
 //
-// Backend canonical phone format:
-// 917795330128
+// Backend canonical phone format (digits including dial code):
+// 917795330128   (India)
+// 12025550123    (USA)
+// 447911123456   (UK)
 //
 // AWS format:
 // +917795330128
 // ============================================================
 
-const normalizeWebPhone = (phone) => {
-  if (!phone) {
-    return "";
-  }
+const normalizeWebPhone = (phone, country) => {
+  const parsed =
+    parsePhone(phone, country);
 
-  let digits = String(phone)
-    .trim()
-    .replace(/\D/g, "");
-
-  if (!digits) {
-    return "";
-  }
-
-  // 10 digit local Indian number
-  // 7795330128 -> 917795330128
-  if (digits.length === 10) {
-    digits = `91${digits}`;
-  }
-
-  // 11 digit with leading 0
-  // 07795330128 -> 917795330128
-  if (
-    digits.length === 11 &&
-    digits.startsWith("0")
-  ) {
-    digits = `91${digits.substring(1)}`;
-  }
-
-  // +91xxxxxxxxxx becomes 12 digits after removing +
-  if (
-    digits.length === 12 &&
-    digits.startsWith("91")
-  ) {
-    return digits;
-  }
-
-  return "";
+  return parsed
+    ? parsed.digits
+    : "";
 };
 
 
@@ -103,71 +89,75 @@ const normalizeWebPhone = (phone) => {
 // ============================================================
 
 const toE164 = (phone) => {
-  const webPhone =
-    normalizeWebPhone(phone);
+  const parsed =
+    parseStoredPhone(phone);
 
-  if (!webPhone) {
+  if (!parsed) {
     return "";
   }
 
-  return `+${webPhone}`;
+  return parsed.e164;
+};
+
+
+// ============================================================
+// COUNTRY CODE
+//
+// 917795330128 -> +91
+// 12025550123  -> +1
+// 447911123456 -> +44
+// ============================================================
+
+const getCountryCode = (phone) => {
+  const parsed =
+    parseStoredPhone(phone);
+
+  return parsed
+    ? parsed.countryCode
+    : "";
 };
 
 
 // ============================================================
 // PHONE VARIANTS
 //
+// getPhoneVariants is imported from utils/phoneUtils.js
+//
 // Supports existing DB records:
 //
-// 7795330128
-// 07795330128
+// 7795330128        (Indian legacy)
+// 07795330128       (Indian legacy)
 // 917795330128
 // +917795330128
 //
 // and countryCode + phone records.
 // ============================================================
 
-const getPhoneVariants = (phone) => {
-  const webPhone =
-    normalizeWebPhone(phone);
-
-  if (!webPhone) {
-    return [];
-  }
-
-  const localPhone =
-    webPhone.substring(2);
-
-  return [
-    ...new Set([
-      localPhone,
-      `0${localPhone}`,
-      webPhone,
-      `+${webPhone}`,
-    ]),
-  ];
-};
-
 
 // ============================================================
 // FIND USER BY PHONE
+//
+// Takes canonical digits (with dial code).
 // ============================================================
 
 const findUserByPhone = async (
   phone
 ) => {
-  const webPhone =
-    normalizeWebPhone(phone);
+  const parsed =
+    parseStoredPhone(phone);
 
-  if (!webPhone) {
+  if (!parsed) {
     return null;
   }
 
+  const webPhone =
+    parsed.digits;
+
   const localPhone =
-    webPhone.substring(2);
+    parsed.nationalNumber;
 
   const variants =
-    getPhoneVariants(webPhone);
+    getFullPhoneVariants(webPhone);
 
   console.log(
     "========================================"
@@ -203,7 +193,7 @@ const findUserByPhone = async (
 
 
   // ----------------------------------------------------------
-  // 1. Phone stored directly
+  // 1. Phone stored directly (full number with dial code)
   // ----------------------------------------------------------
 
   let user =
@@ -223,13 +213,19 @@ const findUserByPhone = async (
 
 
   // ----------------------------------------------------------
-  // 2. countryCode + local phone
+  // 2. countryCode + local phone (any country)
   // ----------------------------------------------------------
 
   user =
     await User.findOne({
-      countryCode: "+91",
-      phone: localPhone,
+      countryCode:
+        parsed.countryCode,
+      phone: {
+        $in: [
+          localPhone,
+          `0${localPhone}`,
+        ],
+      },
     });
 
   if (user) {
@@ -242,22 +238,25 @@ const findUserByPhone = async (
 
 
   // ----------------------------------------------------------
-  // 3. Phone suffix fallback
+  // 3. Legacy Indian records only (anchored match, so a number
+  //    from another country can never match by suffix)
   // ----------------------------------------------------------
 
-  user =
-    await User.findOne({
-      phone: {
-        $regex: `${localPhone}$`,
-      },
-    });
+  if (parsed.countryCode === "+91") {
+    user =
+      await User.findOne({
+        phone: {
+          $regex: `^(\\+?91|0)?${localPhone}$`,
+        },
+      });
 
-  if (user) {
-    console.log(
-      "[PHONE LOOKUP] FOUND BY PHONE SUFFIX"
-    );
+    if (user) {
+      console.log(
+        "[PHONE LOOKUP] FOUND BY LEGACY INDIAN PHONE"
+      );
 
-    return user;
+      return user;
+    }
   }
 
 
@@ -404,7 +403,8 @@ const sendPhoneOtp = async (
 //   firstName,
 //   lastName,
 //   email,
-//   phone: "917795330128"
+//   phone: "7795330128",
+//   country: "IN"
 // }
 // ============================================================
 
@@ -418,6 +418,7 @@ export const register = async (
       firstName,
       lastName,
       phone,
+      country,
       email,
     } = req.body;
 
@@ -445,7 +446,7 @@ export const register = async (
       normalizeEmail(email);
 
     const normalizedPhone =
-      normalizeWebPhone(phone);
+      normalizeWebPhone(phone, country);
 
 
     if (!normalizedEmail) {
@@ -461,7 +462,7 @@ export const register = async (
     if (!normalizedPhone) {
       return next(
         new CustomError(
-          "Invalid phone number",
+          "Invalid phone number for the selected country",
           400
         )
       );
@@ -510,7 +511,7 @@ export const register = async (
     // --------------------------------------------------------
     // Pending registration
     //
-    // Store phone in WEB format.
+    // Store phone in WEB format (digits with dial code).
     //
     // 917795330128
     // --------------------------------------------------------
@@ -533,7 +534,9 @@ export const register = async (
         normalizedPhone,
 
       countryCode:
-        "+91",
+        getCountryCode(
+          normalizedPhone
+        ),
     };
 
 
@@ -593,6 +596,11 @@ export const register = async (
     await Otp.create({
       phone:
         normalizedPhone,
+
+      countryCode:
+        getCountryCode(
+          normalizedPhone
+        ),
 
       type:
         "USER",
@@ -848,7 +856,8 @@ export const verifyOtpController =
 // POST /user/verify-phone-otp
 //
 // {
-//   phone: "917795330128",
+//   phone: "7795330128",
+//   country: "IN",
 //   otp: "123456"
 // }
 // ============================================================
@@ -861,6 +870,7 @@ export const verifyPhoneOtpController =
   ) => {
     const {
       phone,
+      country,
       otp,
     } = req.body;
 
@@ -886,7 +896,7 @@ export const verifyPhoneOtpController =
 
     try {
       const normalizedPhone =
-        normalizeWebPhone(phone);
+        normalizeWebPhone(phone, country);
 
 
       if (!normalizedPhone) {
@@ -906,7 +916,7 @@ export const verifyPhoneOtpController =
       const otpVerification =
         await verifyPhoneOtpDetailed(
           normalizedPhone,
-          otp.trim(),
+          String(otp).trim(),
           "SIGNUP"
         );
 
@@ -980,7 +990,9 @@ export const verifyPhoneOtpController =
 
 
       userData.countryCode =
-        "+91";
+        getCountryCode(
+          normalizedPhone
+        );
 
 
       // ------------------------------------------------------
@@ -1151,7 +1163,8 @@ export const verifyPhoneOtpController =
 // POST /user/resendOtpForRegistration
 //
 // {
-//   phone: "917795330128"
+//   phone: "7795330128",
+//   country: "IN"
 // }
 // ============================================================
 
@@ -1164,6 +1177,7 @@ export const resendOtpForRegistration =
     try {
       const {
         phone,
+        country,
       } = req.body;
 
 
@@ -1178,7 +1192,7 @@ export const resendOtpForRegistration =
 
 
       const normalizedPhone =
-        normalizeWebPhone(phone);
+        normalizeWebPhone(phone, country);
 
 
       if (!normalizedPhone) {
@@ -1245,6 +1259,11 @@ export const resendOtpForRegistration =
       await Otp.create({
         phone:
           normalizedPhone,
+
+        countryCode:
+          getCountryCode(
+            normalizedPhone
+          ),
 
         type:
           "USER",
@@ -1543,16 +1562,19 @@ export const verifyuserLogin =
 // POST /user/loginWithPhone
 //
 // {
+//   "phone": "7795330128",
+//   "country": "IN"
+// }
+//
+// Old format still works:
+//
+// {
 //   "phone": "917795330128"
 // }
 //
-// No countryCode.
-// No mobile.
-// No + required.
-//
 // Backend converts to:
 //
-// +917795330128
+// +<dialcode><number>
 //
 // for AWS SNS.
 // ============================================================
@@ -1566,6 +1588,7 @@ export const loginWithPhone =
     try {
       const {
         phone,
+        country,
       } = req.body;
 
 
@@ -1598,13 +1621,13 @@ export const loginWithPhone =
       // ------------------------------------------------------
 
       const normalizedPhone =
-        normalizeWebPhone(phone);
+        normalizeWebPhone(phone, country);
 
 
       if (!normalizedPhone) {
         return next(
           new CustomError(
-            "Invalid phone number",
+            "Invalid phone number for the selected country",
             400
           )
         );
@@ -1724,6 +1747,11 @@ export const loginWithPhone =
         phone:
           normalizedPhone,
 
+        countryCode:
+          getCountryCode(
+            normalizedPhone
+          ),
+
         type:
           "USER",
 
@@ -1795,7 +1823,8 @@ export const loginWithPhone =
 // POST /user/verifyLoginWithPhone
 //
 // {
-//   "phone": "917795330128",
+//   "phone": "7795330128",
+//   "country": "IN",
 //   "otp": "123456"
 // }
 // ============================================================
@@ -1809,6 +1838,7 @@ export const verifyLoginWithPhone =
     try {
       const {
         phone,
+        country,
         otp,
       } = req.body;
 
@@ -1824,7 +1854,7 @@ export const verifyLoginWithPhone =
 
 
       const normalizedPhone =
-        normalizeWebPhone(phone);
+        normalizeWebPhone(phone, country);
 
 
       if (!normalizedPhone) {
@@ -1984,7 +2014,8 @@ export const verifyLoginWithPhone =
 // POST /user/resendOtpForLogin
 //
 // {
-//   "phone": "917795330128"
+//   "phone": "7795330128",
+//   "country": "IN"
 // }
 // ============================================================
 
@@ -1997,6 +2028,7 @@ export const resendOtpForLogin =
     try {
       const {
         phone,
+        country,
       } = req.body;
 
 
@@ -2011,7 +2043,7 @@ export const resendOtpForLogin =
 
 
       const normalizedPhone =
-        normalizeWebPhone(phone);
+        normalizeWebPhone(phone, country);
 
 
       if (!normalizedPhone) {
@@ -2091,6 +2123,11 @@ export const resendOtpForLogin =
       await Otp.create({
         phone:
           normalizedPhone,
+
+        countryCode:
+          getCountryCode(
+            normalizedPhone
+          ),
 
         type:
           "USER",

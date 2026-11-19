@@ -8,9 +8,9 @@ const otpSchema = new mongoose.Schema(
       lowercase: true,
     },
 
+    // Set per OTP from the user's selected country (e.g. "+91", "+1", "+44").
     countryCode: {
       type: String,
-      default: "+91",
       trim: true,
     },
 
