@@ -1,3 +1,6 @@
+
+// [SERVER] routes/userRoutes.js
+
 import { Router } from "express";
 
 import {
@@ -96,7 +99,6 @@ import {
     markAllNotificationsRead
 } from "../controller/userController/userNotificationController.js";
 
-
 const router = Router();
 
 
@@ -127,7 +129,7 @@ router.delete("/delete-profile-image", isUser, deleteProfileImage);
 
 
 // ======================================================
-// LOGIN
+// LOGIN (EMAIL)
 // ======================================================
 
 router.post('/login', userLogin);
@@ -207,7 +209,7 @@ router.post('/payPendingAmountHdfc', isUser, payPendingAmountHdfc);
 router.post("/handlePaymentResponseForPendingAmount", handlePaymentResponseForPendingAmount);
 router.post('/payRemainingpriceForMultiplleProduct', isUser, payRemainingpriceForMultiplleProduct);
 
-// Remaining amount via bank transfer / international wire (attaches a receipt to the existing order)
+// Remaining amount via bank transfer / international wire
 router.post('/orders/:id/remaining-payment/bank-transfer', isUser, submitRemainingBankTransfer);
 
 
@@ -220,7 +222,9 @@ router.put('/updateProfile', isUser, updateUserProfile);
 router.post('/verifyEditProfileOtp', isUser, verifyEditProfileOtp);
 
 
+// ======================================================
 // SHIPPING ADDRESS APIs
+// ======================================================
 
 router.post('/addShippingAddress', isUser, addShippingAddress);
 router.put('/editShippingAddress', isUser, editShippingAddress);
@@ -228,7 +232,9 @@ router.delete('/deleteShippingAddress/:id', isUser, deleteShippingAddress);
 router.get('/getShippingAddresses', isUser, getShippingAddresses);
 
 
+// ======================================================
 // BILLING ADDRESS APIs
+// ======================================================
 
 router.post('/addBillingAddress', isUser, addBillingAddress);
 router.put('/editBillingAddress', isUser, editBillingAddress);
@@ -236,7 +242,9 @@ router.delete('/deleteBillingAddress/:id', isUser, deleteBillingAddress);
 router.get('/getBillingAddresses', isUser, getBillingAddresses);
 
 
+// ======================================================
 // ORDERS AND REVIEWS
+// ======================================================
 
 router.get('/getAllorder', isUser, getAllorder);
 router.get('/orderDetails/:id', isUser, getorderDetails);

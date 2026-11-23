@@ -1,6 +1,6 @@
 import notVerfied from "../../models/userModels/notVerifiedSchema.js";
 import User from "../../models/userModels/user_model.js";
-
+import { publishOtp } from "../../utils/publiseSNS.js";
 import {
   generateOtp,
   sendOtpEmail,
@@ -315,82 +315,20 @@ const generatePhoneOtp = (
 // SEND PHONE OTP
 // ============================================================
 
-const sendPhoneOtp = async (
-  webPhone,
-  otp,
-  isTest
-) => {
-  const e164 =
-    toE164(webPhone);
+// [SERVER] controller/userController/auth.js
+const sendPhoneOtp = async (webPhone, otp, isTest) => {
+  const parsed = parseStoredPhone(webPhone);
 
-  console.log(
-    "========== PHONE OTP SEND =========="
-  );
-
-  console.log(
-    "Web phone:",
-    webPhone
-  );
-
-  console.log(
-    "AWS phone:",
-    e164
-  );
-
-  console.log(
-    "OTP:",
-    otp
-  );
-
-  console.log(
-    "Test mode:",
-    isTest
-  );
-
-
-  if (isTest) {
-    console.log(
-      "[TEST MODE] SNS SKIPPED"
-    );
-
-    return true;
-  }
-
+  if (!parsed) return false;
+  if (isTest) return true;
 
   try {
-    const sent =
-      await publishOtpIN(
-        e164,
-        otp
-      );
-
-    if (sent) {
-      console.log(
-        "[SMS SEND SUCCESS]:",
-        e164
-      );
-    } else {
-      console.log(
-        "[SMS SEND FAILED]:",
-        e164
-      );
-    }
-
-    console.log(
-      "===================================="
-    );
-
-    return sent;
+    return await publishOtp(parsed.e164, otp, parsed.iso);
   } catch (error) {
-    console.error(
-      "[SMS SEND ERROR]:",
-      error
-    );
-
+    console.error("[SMS SEND ERROR]:", error?.name);
     return false;
   }
 };
-
 
 // ============================================================
 // REGISTER

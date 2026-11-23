@@ -1,62 +1,57 @@
+// [SERVER] utils/publiseSNS.js
 import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
 import dotenv from "dotenv";
 dotenv.config();
 
-const accessKeyId = process.env.AWS_ACCESSKEY;
-const secretAccessKey = process.env.AWS_SECRETKEY;
-
-console.log("SNS INIT");
-console.log("Region:", "ap-south-1");
-console.log("Access Key Loaded:", accessKeyId ? "YES" : "NO");
-console.log("Secret Key Loaded:", secretAccessKey ? "YES" : "NO");
-
 const client = new SNSClient({
-    region: "ap-south-1",
-    credentials: {
-        accessKeyId,
-        secretAccessKey,
-    },
+  region: "ap-south-1",
+  credentials: {
+    accessKeyId: process.env.AWS_ACCESSKEY,
+    secretAccessKey: process.env.AWS_SECRETKEY,
+  },
 });
 
-export const publishOtpIN = async (phone, otp) => {
+// Fill only where you have a registered sender ID, e.g. AE: process.env.SMS_SENDER_AE
+const SENDER_ID_BY_COUNTRY = {};
 
-    console.log("----- SNS OTP PROCESS START -----");
+const maskPhone = (p = "") => p.slice(0, 4) + "****" + p.slice(-2);
 
-    try {
+export const publishOtp = async (phone, otp, iso) => {
+  try {
+    if (!phone || !phone.trim()) throw new Error("No phone number provided");
 
-        console.log("Phone received:", phone);
-        console.log("OTP generated:", otp);
+    const isIndia = iso === "IN";
 
-        if (!phone || phone.trim() === "") {
-            console.log("ERROR: Phone number missing");
-            throw new Error("No phone number provided");
-        }
-        const message = `Dear User, OTP to login on Pavithra Jewels is ${otp} - Team Pavithra Jewels`;
-        const input = {
-            PhoneNumber: phone,
-            Message: message
-        };
+    // India keeps the DLT-registered wording; other countries get generic text.
+    const message = isIndia
+      ? `Dear User, OTP to login on Pavithra Jewels is ${otp} - Team Pavithra Jewels`
+      : `Your Pavithra Jewels verification code is ${otp}. Do not share it with anyone.`;
 
-        console.log("SNS Input Payload:", input);
+    const MessageAttributes = {
+      "AWS.SNS.SMS.SMSType": { DataType: "String", StringValue: "Transactional" },
+    };
 
-        const command = new PublishCommand(input);
-        const data = await client.send(command);
-
-        console.log("SNS SUCCESS RESPONSE:");
-        console.log(JSON.stringify(data, null, 2));
-
-        console.log("----- SNS OTP PROCESS END SUCCESS -----");
-
-        return true;
-
-    } catch (err) {
-        console.log("----- SNS ERROR -----");
-        console.log("Error Name:", err.name);
-        console.log("Error Message:", err.message);
-        console.log("Full Error Object:", err);
-        console.log("Stack:", err.stack);
-
-        console.log("----- SNS OTP PROCESS END FAILED -----");
-        return false;
+    if (isIndia && process.env.DLT_ENTITY_ID && process.env.DLT_TEMPLATE_ID) {
+      MessageAttributes["AWS.MM.SMS.EntityId"] = { DataType: "String", StringValue: process.env.DLT_ENTITY_ID };
+      MessageAttributes["AWS.MM.SMS.TemplateId"] = { DataType: "String", StringValue: process.env.DLT_TEMPLATE_ID };
     }
+
+    const senderId = isIndia ? process.env.SMS_SENDER_IN : SENDER_ID_BY_COUNTRY[iso];
+    if (senderId) {
+      MessageAttributes["AWS.SNS.SMS.SenderID"] = { DataType: "String", StringValue: senderId };
+    }
+
+    const data = await client.send(
+      new PublishCommand({ PhoneNumber: phone, Message: message, MessageAttributes })
+    );
+
+    console.log("[SNS] accepted", { to: maskPhone(phone), iso, messageId: data.MessageId });
+    return true;
+  } catch (err) {
+    console.error("[SNS] failed", { to: maskPhone(phone), iso, name: err.name, message: err.message });
+    return false;
+  }
 };
+
+// Keep the old name working so nothing else breaks.
+export const publishOtpIN = (phone, otp) => publishOtp(phone, otp, "IN");

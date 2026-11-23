@@ -1,3 +1,4 @@
+// [SERVER] server.js (or index.js / app.js, whichever file you pasted)
 import express from 'express';
 import connectDB from './config/db.js';
 import dotenv from 'dotenv';
@@ -16,6 +17,12 @@ import http from 'http'
 dotenv.config();
 
 const app = express();
+
+// Needed so rate limiting sees each user's real IP when running behind
+// Nginx / a load balancer / a hosting proxy. Without it, all users share
+// one IP and the OTP IP limiter blocks everyone after 10 requests.
+app.set('trust proxy', 1);
+
 const server = http.createServer(app);
 // Connect to MongoDB
 connectDB();
@@ -56,4 +63,3 @@ server.on('upgrade', (request, socket, head) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`running port ${PORT}`);
 });
-
