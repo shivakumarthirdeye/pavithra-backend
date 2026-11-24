@@ -6,64 +6,36 @@ import { buildOrderFromCart } from "../../utils/bankTransferOrderBuilder.js";
 import { runPostOrderSteps } from "../../utils/bankTransferPostOrder.js";
 
 /*
- * Path:
- * pavithra-backend/controller/commonController/bankTransferController.js
- *
  * BANK TRANSFER FLOW
  *
  * USER:
+ *  GET  /api/user/bank-transfer/details
  *  POST /api/user/bank-transfer/orders
- *      -> validates receipt
- *      -> builds order from current cart
- *      -> saves order
- *      -> runs post-order tasks
- *      -> ALWAYS returns success after order is saved
+ *  PATCH /api/user/bank-transfer/orders/:id/resubmit
+ *  GET  /api/user/bank-transfer/orders/:id
+ *  GET  /api/user/bank-transfer/orders
  *
  * ADMIN:
- *  GET  /api/admin/bank-transfer/orders
+ *  PUT   /api/admin/bank-transfer/details
+ *  GET   /api/admin/bank-transfer/orders
  *  PATCH /api/admin/bank-transfer/orders/:id/verify
  *  PATCH /api/admin/bank-transfer/orders/:id/reject
- *
- * IMPORTANT:
- * Once order.save() succeeds, post-order failures must NEVER
- * change the response to "Could not create order".
- *
- * This allows the React Native app to:
- *
- *   1. Show "Order confirmed"
- *   2. Navigate automatically to Orders
- *
- * even if email/SMS/cart cleanup has a problem.
+ *  PATCH /api/admin/bank-transfer/orders/:id/pending
  */
-
-/* ============================================================
-   HELPERS
-   ============================================================ */
 
 const adminId = (req) => req.admin?._id ?? req.user?._id;
 
-/**
- * Only accept a valid HTTPS receipt URL.
- */
 const cleanUrl = (value) => {
     if (typeof value !== "string") return null;
-
-    const valueTrimmed = value.trim();
-
-    if (!valueTrimmed) return null;
-
-    return /^https:\/\//i.test(valueTrimmed) ? valueTrimmed : null;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    return /^https:\/\//i.test(trimmed) ? trimmed : null;
 };
 
-/**
- * Optional text fields.
- */
 const cleanText = (value) => {
     if (typeof value !== "string") return undefined;
-
-    const valueTrimmed = value.trim();
-
-    return valueTrimmed ? valueTrimmed : undefined;
+    const trimmed = value.trim();
+    return trimmed || undefined;
 };
 
 /* ============================================================
@@ -95,9 +67,9 @@ const saveCheckoutDetailsToUser = async ({
     dlImage,
 }) => {
     try {
-      const user = await User.findById(userId).select(
-    "billingAddress shippingAddress panNumber panImage dlNumber dlImage"
-);
+        const user = await User.findById(userId).select(
+            "billingAddress shippingAddress panNumber panImage dlNumber dlImage"
+        );
 
         if (!user) {
             console.warn(
@@ -110,15 +82,9 @@ const saveCheckoutDetailsToUser = async ({
         const push = {};
         const set = {};
 
-        /* --------------------------------------------------------
-           BILLING ADDRESS
-        -------------------------------------------------------- */
-
         if (
             billingAddress &&
-            !(
-                user.billingAddress ?? []
-            ).some(
+            !(user.billingAddress ?? []).some(
                 (address) =>
                     addressKey(address) === addressKey(billingAddress)
             )
@@ -126,15 +92,9 @@ const saveCheckoutDetailsToUser = async ({
             push.billingAddress = billingAddress;
         }
 
-        /* --------------------------------------------------------
-           SHIPPING ADDRESS
-        -------------------------------------------------------- */
-
         if (
             shippingAddress &&
-            !(
-                user.shippingAddress ?? []
-            ).some(
+            !(user.shippingAddress ?? []).some(
                 (address) =>
                     addressKey(address) === addressKey(shippingAddress)
             )
@@ -142,73 +102,37 @@ const saveCheckoutDetailsToUser = async ({
             push.shippingAddress = shippingAddress;
         }
 
-
-/* --------------------------------------------------------
-   PAN
--------------------------------------------------------- */
-
-if (panNumber) {
-    set.panNumber = panNumber;
-}
-
-if (panImage) {
-    set.panImage = panImage;
-}
-
-/* --------------------------------------------------------
-   DRIVING LICENCE
--------------------------------------------------------- */
-
-if (dlNumber) {
-    set.dlNumber = dlNumber;
-}
-
-if (dlImage) {
-    set.dlImage = dlImage;
-}
-
-        /* --------------------------------------------------------
-           UPDATE
-        -------------------------------------------------------- */
+        if (panNumber) set.panNumber = panNumber;
+        if (panImage) set.panImage = panImage;
+        if (dlNumber) set.dlNumber = dlNumber;
+        if (dlImage) set.dlImage = dlImage;
 
         const update = {};
 
-        if (Object.keys(push).length > 0) {
+        if (Object.keys(push).length) {
             update.$push = push;
         }
 
-        if (Object.keys(set).length > 0) {
+        if (Object.keys(set).length) {
             update.$set = set;
         }
 
-        if (Object.keys(update).length > 0) {
+        if (Object.keys(update).length) {
             await User.findByIdAndUpdate(userId, update);
         }
     } catch (error) {
-        /*
-         * Saving checkout information is optional.
-         *
-         * NEVER allow this to break order creation.
-         */
         console.error(
             "[bank-transfer] saveCheckoutDetailsToUser failed:",
             error?.message
         );
-
         console.error(error?.stack);
     }
 };
-
 
 /* ============================================================
    BANK DETAILS
    ============================================================ */
 
-/**
- * GET /api/user/bank-transfer/details
- *
- * Used by React Native app.
- */
 export const getBankDetails = async (req, res) => {
     try {
         const setting = await Setting.findOne({
@@ -232,11 +156,6 @@ export const getBankDetails = async (req, res) => {
     }
 };
 
-/**
- * PUT /api/admin/bank-transfer/details
- *
- * Used by admin dashboard.
- */
 export const updateBankDetails = async (req, res) => {
     try {
         const {
@@ -248,12 +167,7 @@ export const updateBankDetails = async (req, res) => {
             swift,
         } = req.body;
 
-        if (
-            !bankName ||
-            !accountName ||
-            !accountNumber ||
-            !ifsc
-        ) {
+        if (!bankName || !accountName || !accountNumber || !ifsc) {
             return res.status(400).json({
                 message:
                     "bankName, accountName, accountNumber and ifsc are required",
@@ -296,45 +210,12 @@ export const updateBankDetails = async (req, res) => {
    CREATE BANK TRANSFER ORDER
    ============================================================ */
 
-/**
- * POST /api/user/bank-transfer/orders
- *
- * This is the important function for your current problem.
- *
- * Flow:
- *
- * 1. Validate receipt
- * 2. Check duplicate reference
- * 3. Build order
- * 4. Save order
- * 5. Run optional post-order tasks
- * 6. Return success
- *
- * IMPORTANT:
- * Once order.save() succeeds, post-order errors are swallowed.
- *
- * Therefore the app receives:
- *
- * {
- *   success: true,
- *   orderId: 123,
- *   order: {...}
- * }
- *
- * and can immediately:
- *
- * Toast -> Order confirmed
- * Navigate -> Orders
- */
 export const createBankTransferOrder = async (req, res) => {
     let stage = "start";
     let orderSaved = false;
+    let savedOrderId = null;
 
     try {
-        /* ========================================================
-           AUTHENTICATION
-        ======================================================== */
-
         if (!req.user?._id) {
             return res.status(401).json({
                 success: false,
@@ -342,21 +223,9 @@ export const createBankTransferOrder = async (req, res) => {
             });
         }
 
-        /* ========================================================
-           INPUT
-        ======================================================== */
-
         const receiptUrl = cleanUrl(req.body?.receiptUrl);
-
-        const referenceNumber = cleanText(
-            req.body?.referenceNumber
-        );
-
+        const referenceNumber = cleanText(req.body?.referenceNumber);
         const remarks = cleanText(req.body?.remarks);
-
-        /* ========================================================
-           RECEIPT VALIDATION
-        ======================================================== */
 
         if (!receiptUrl) {
             return res.status(400).json({
@@ -364,10 +233,6 @@ export const createBankTransferOrder = async (req, res) => {
                 message: "Receipt is required",
             });
         }
-
-        /* ========================================================
-           DUPLICATE REFERENCE CHECK
-        ======================================================== */
 
         if (referenceNumber) {
             const duplicateOrder = await Order.exists({
@@ -377,16 +242,10 @@ export const createBankTransferOrder = async (req, res) => {
             if (duplicateOrder) {
                 return res.status(409).json({
                     success: false,
-                    message:
-                        "This reference number was already used",
+                    message: "This reference number was already used",
                 });
             }
         }
-
-        /* ========================================================
-           STAGE 1
-           BUILD ORDER
-        ======================================================== */
 
         stage = "build";
 
@@ -394,17 +253,19 @@ export const createBankTransferOrder = async (req, res) => {
             "[bank-transfer] Building order for user:",
             String(req.user._id)
         );
-console.log('[bank-transfer] Incoming order payload:', {
-    userId: String(req.user._id),
-    bodyKeys: Object.keys(req.body || {}),
-    productsIsArray: Array.isArray(req.body?.products),
-    productsCount: Array.isArray(req.body?.products)
-        ? req.body.products.length
-        : 0,
-    productIds: Array.isArray(req.body?.products)
-        ? req.body.products.map(item => item?.productId)
-        : [],
-});
+
+        console.log("[bank-transfer] Incoming order payload:", {
+            userId: String(req.user._id),
+            bodyKeys: Object.keys(req.body || {}),
+            productsIsArray: Array.isArray(req.body?.products),
+            productsCount: Array.isArray(req.body?.products)
+                ? req.body.products.length
+                : 0,
+            productIds: Array.isArray(req.body?.products)
+                ? req.body.products.map((item) => item?.productId)
+                : [],
+        });
+
         const builtOrder = await buildOrderFromCart(req);
 
         if (!builtOrder) {
@@ -419,16 +280,9 @@ console.log('[bank-transfer] Incoming order payload:', {
             ...orderFields
         } = builtOrder;
 
-        /* ========================================================
-           PAYABLE AMOUNT
-        ======================================================== */
-
         const payableAmount = Number(amountPayableNow);
 
-        if (
-            !Number.isFinite(payableAmount) ||
-            payableAmount <= 0
-        ) {
+        if (!Number.isFinite(payableAmount) || payableAmount <= 0) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid payable amount",
@@ -440,11 +294,6 @@ console.log('[bank-transfer] Incoming order payload:', {
             payableAmount
         );
 
-        /* ========================================================
-           STAGE 2
-           CREATE ORDER DOCUMENT
-        ======================================================== */
-
         stage = "save";
 
         const paymentData = {
@@ -452,29 +301,19 @@ console.log('[bank-transfer] Incoming order payload:', {
             method: "BANK_TRANSFER",
         };
 
-        /*
-         * Only add payment.id when the user actually supplied
-         * a reference number.
-         *
-         * This avoids empty/null unique-index problems.
-         */
         if (referenceNumber) {
             paymentData.id = referenceNumber;
         }
 
         const bankTransferData = {
             verificationStatus: "PENDING_VERIFICATION",
-
             amountExpected: payableAmount,
-
             receiptUrl,
-
             submittedAt: new Date(),
         };
 
         if (referenceNumber) {
-            bankTransferData.referenceNumber =
-                referenceNumber;
+            bankTransferData.referenceNumber = referenceNumber;
         }
 
         if (remarks) {
@@ -483,80 +322,41 @@ console.log('[bank-transfer] Incoming order payload:', {
 
         const order = new Order({
             ...orderFields,
-
             userId: req.user._id,
-
-            /*
-             * Order is waiting for admin payment verification.
-             */
             status: "PENDING",
-
             payment: paymentData,
-
             bankTransfer: bankTransferData,
         });
 
-        console.log(
-            "[bank-transfer] Saving order..."
-        );
+        console.log("[bank-transfer] Saving order...");
 
         await order.save();
 
         orderSaved = true;
+        savedOrderId = order._id;
 
         console.log(
             "[bank-transfer] ORDER SAVED SUCCESSFULLY:",
             String(order._id)
         );
 
-        /* ========================================================
-           STAGE 3
-           SAVE USER CHECKOUT INFORMATION
-        ======================================================== */
-
         stage = "save-user-details";
 
         const saveFlag = req.body?.saveBillingAddress;
 
-        if (
-            saveFlag === true ||
-            saveFlag === "true"
-        ) {
+        if (saveFlag === true || saveFlag === "true") {
             await saveCheckoutDetailsToUser({
                 userId: req.user._id,
-
-                billingAddress:
-                    orderFields.billingAddress,
-
-                shippingAddress:
-                    orderFields.shippingAddress,
-
-                panNumber:
-                    orderFields.panNumber,
-
-                panImage:
-                    orderFields.panImage,
-
-                    dlNumber: orderFields.dlNumber,
-dlImage: orderFields.dlImage,
+                billingAddress: orderFields.billingAddress,
+                shippingAddress: orderFields.shippingAddress,
+                panNumber: orderFields.panNumber,
+                panImage: orderFields.panImage,
+                dlNumber: orderFields.dlNumber,
+                dlImage: orderFields.dlImage,
             });
         }
 
-        /* ========================================================
-           STAGE 4
-           POST ORDER STEPS
-        ======================================================== */
-
         stage = "post";
-
-        /*
-         * VERY IMPORTANT:
-         *
-         * The order has already been saved.
-         *
-         * Email / SMS / cart clearing / notifications must NEVER
-         * make order creation fail.
-         */
 
         try {
             await runPostOrderSteps({
@@ -569,11 +369,6 @@ dlImage: orderFields.dlImage,
                 String(order._id)
             );
         } catch (postError) {
-            /*
-             * DO NOT return 500 here.
-             *
-             * The order already exists in MongoDB.
-             */
             console.error(
                 "[bank-transfer] Post-order steps failed, but order was saved:",
                 String(order._id)
@@ -587,30 +382,13 @@ dlImage: orderFields.dlImage,
             console.error(postError?.stack);
         }
 
-        /* ========================================================
-           SUCCESS RESPONSE
-        ======================================================== */
-
-        console.log(
-            "[bank-transfer] Sending SUCCESS response:",
-            String(order._id)
-        );
-
         return res.status(201).json({
             success: true,
-
-            message:
-                "Order confirmed successfully",
-
+            message: "Order confirmed successfully",
             orderId: order._id,
-
             order,
         });
     } catch (error) {
-        /* ========================================================
-           DUPLICATE KEY
-        ======================================================== */
-
         if (error?.code === 11000) {
             console.error(
                 "[bank-transfer] Duplicate key error:",
@@ -619,14 +397,9 @@ dlImage: orderFields.dlImage,
 
             return res.status(409).json({
                 success: false,
-                message:
-                    "This reference number was already used",
+                message: "This reference number was already used",
             });
         }
-
-        /* ========================================================
-           KNOWN USER ERROR
-        ======================================================== */
 
         if (error?.statusCode === 400) {
             console.error(
@@ -637,14 +410,9 @@ dlImage: orderFields.dlImage,
             return res.status(400).json({
                 success: false,
                 message:
-                    error?.message ||
-                    "Unable to create order",
+                    error?.message || "Unable to create order",
             });
         }
-
-        /* ========================================================
-           MONGOOSE VALIDATION ERROR
-        ======================================================== */
 
         let reason = error?.message;
 
@@ -657,77 +425,23 @@ dlImage: orderFields.dlImage,
                 .join("; ");
         }
 
-        /* ========================================================
-           SERVER LOG
-        ======================================================== */
-
-        console.error(
-            `================================================`
-        );
-
-        console.error(
-            `[bank-transfer] CREATE ORDER FAILED`
-        );
-
-        console.error(
-            `[bank-transfer] Stage: ${stage}`
-        );
-
-        console.error(
-            `[bank-transfer] Order already saved: ${orderSaved}`
-        );
-
-        console.error(
-            `[bank-transfer] Error:`,
-            error?.name
-        );
-
-        console.error(
-            `[bank-transfer] Message:`,
-            error?.message
-        );
-
-        console.error(
-            `[bank-transfer] Reason:`,
-            reason
-        );
-
-        console.error(
-            `[bank-transfer] Stack:`,
-            error?.stack
-        );
-
-        console.error(
-            `================================================`
-        );
-
-        /* ========================================================
-           IMPORTANT:
-           If order was already saved, NEVER tell app that
-           order creation failed.
-        ======================================================== */
+        console.error("==============================================");
+        console.error("[bank-transfer] CREATE ORDER FAILED");
+        console.error("[bank-transfer] Stage:", stage);
+        console.error("[bank-transfer] Order already saved:", orderSaved);
+        console.error("[bank-transfer] Error:", error?.name);
+        console.error("[bank-transfer] Message:", error?.message);
+        console.error("[bank-transfer] Reason:", reason);
+        console.error("[bank-transfer] Stack:", error?.stack);
+        console.error("==============================================");
 
         if (orderSaved) {
-            /*
-             * This should normally not be reached because post
-             * errors are already caught above.
-             *
-             * But keep this safety net.
-             */
             return res.status(201).json({
                 success: true,
-
-                message:
-                    "Order confirmed successfully",
-
-                orderId:
-                    req.body?.orderId ?? null,
+                message: "Order confirmed successfully",
+                orderId: savedOrderId,
             });
         }
-
-        /* ========================================================
-           DEBUG ERROR RESPONSE
-        ======================================================== */
 
         const showReason =
             process.env.NODE_ENV !== "production" ||
@@ -735,7 +449,6 @@ dlImage: orderFields.dlImage,
 
         return res.status(500).json({
             success: false,
-
             message:
                 showReason && reason
                     ? `Could not create order (${stage}): ${reason}`
@@ -748,22 +461,11 @@ dlImage: orderFields.dlImage,
    RESUBMIT BANK TRANSFER
    ============================================================ */
 
-/**
- * PATCH /api/user/bank-transfer/orders/:id/resubmit
- */
 export const resubmitBankTransfer = async (req, res) => {
     try {
-        const receiptUrl = cleanUrl(
-            req.body?.receiptUrl
-        );
-
-        const referenceNumber = cleanText(
-            req.body?.referenceNumber
-        );
-
-        const remarks = cleanText(
-            req.body?.remarks
-        );
+        const receiptUrl = cleanUrl(req.body?.receiptUrl);
+        const referenceNumber = cleanText(req.body?.referenceNumber);
+        const remarks = cleanText(req.body?.remarks);
 
         if (!receiptUrl) {
             return res.status(400).json({
@@ -772,15 +474,9 @@ export const resubmitBankTransfer = async (req, res) => {
             });
         }
 
-        /* --------------------------------------------------------
-           CHECK REFERENCE DUPLICATE
-        -------------------------------------------------------- */
-
         if (referenceNumber) {
             const duplicate = await Order.exists({
-                "bankTransfer.referenceNumber":
-                    referenceNumber,
-
+                "bankTransfer.referenceNumber": referenceNumber,
                 _id: {
                     $ne: req.params.id,
                 },
@@ -789,80 +485,44 @@ export const resubmitBankTransfer = async (req, res) => {
             if (duplicate) {
                 return res.status(409).json({
                     success: false,
-                    message:
-                        "This reference number was already used",
+                    message: "This reference number was already used",
                 });
             }
         }
 
-        /* --------------------------------------------------------
-           FIND REJECTED ORDER
-        -------------------------------------------------------- */
-
         const order = await Order.findOne({
             _id: req.params.id,
-
             userId: req.user._id,
-
-            "bankTransfer.verificationStatus":
-                "REJECTED",
+            "bankTransfer.verificationStatus": "REJECTED",
         });
 
         if (!order) {
             return res.status(404).json({
                 success: false,
-                message:
-                    "Order not found or not rejected",
+                message: "Order not found or not rejected",
             });
         }
-
-        /* --------------------------------------------------------
-           SAVE HISTORY
-        -------------------------------------------------------- */
 
         if (!Array.isArray(order.bankTransfer.history)) {
             order.bankTransfer.history = [];
         }
 
         order.bankTransfer.history.push({
-            receiptUrl:
-                order.bankTransfer.receiptUrl,
-
-            referenceNumber:
-                order.bankTransfer.referenceNumber,
-
-            submittedAt:
-                order.bankTransfer.submittedAt,
-
-            rejectionReason:
-                order.bankTransfer.rejectionReason,
+            receiptUrl: order.bankTransfer.receiptUrl,
+            referenceNumber: order.bankTransfer.referenceNumber,
+            submittedAt: order.bankTransfer.submittedAt,
+            rejectionReason: order.bankTransfer.rejectionReason,
         });
 
-        /* --------------------------------------------------------
-           UPDATE CURRENT SUBMISSION
-        -------------------------------------------------------- */
-
-        order.bankTransfer.receiptUrl =
-            receiptUrl;
-
-        order.bankTransfer.referenceNumber =
-            referenceNumber;
-
-        order.bankTransfer.remarks =
-            remarks;
-
-        order.bankTransfer.submittedAt =
-            new Date();
-
-        order.bankTransfer.rejectionReason =
-            undefined;
-
-        order.bankTransfer.verificationStatus =
-            "PENDING_VERIFICATION";
+        order.bankTransfer.receiptUrl = receiptUrl;
+        order.bankTransfer.referenceNumber = referenceNumber;
+        order.bankTransfer.remarks = remarks;
+        order.bankTransfer.submittedAt = new Date();
+        order.bankTransfer.rejectionReason = undefined;
+        order.bankTransfer.verificationStatus = "PENDING_VERIFICATION";
 
         if (referenceNumber) {
-            order.payment.id =
-                referenceNumber;
+            order.payment.id = referenceNumber;
         } else {
             order.payment.id = undefined;
         }
@@ -876,30 +536,23 @@ export const resubmitBankTransfer = async (req, res) => {
 
         return res.json({
             success: true,
-            message:
-                "Payment receipt resubmitted successfully",
+            message: "Payment receipt resubmitted successfully",
             order,
         });
     } catch (error) {
         if (error?.code === 11000) {
             return res.status(409).json({
                 success: false,
-                message:
-                    "This reference number was already used",
+                message: "This reference number was already used",
             });
         }
 
-        console.error(
-            "[bank-transfer] resubmitBankTransfer:",
-            error
-        );
-
+        console.error("[bank-transfer] resubmitBankTransfer:", error);
         console.error(error?.stack);
 
         return res.status(500).json({
             success: false,
-            message:
-                "Could not resubmit receipt",
+            message: "Could not resubmit receipt",
         });
     }
 };
@@ -908,13 +561,7 @@ export const resubmitBankTransfer = async (req, res) => {
    GET SINGLE USER BANK TRANSFER ORDER
    ============================================================ */
 
-/**
- * GET /api/user/bank-transfer/orders/:id
- */
-export const getMyBankTransferOrder = async (
-    req,
-    res
-) => {
+export const getMyBankTransferOrder = async (req, res) => {
     try {
         const id = Number(req.params.id);
 
@@ -927,11 +574,8 @@ export const getMyBankTransferOrder = async (
 
         const order = await Order.findOne({
             _id: id,
-
             userId: req.user._id,
-
-            "payment.method":
-                "BANK_TRANSFER",
+            "payment.method": "BANK_TRANSFER",
         }).select(
             "bankTransfer grandTotal subTotal total payment status createdAt updatedAt"
         );
@@ -953,7 +597,6 @@ export const getMyBankTransferOrder = async (
         console.error(error?.stack);
 
         return res.status(500).json({
-            success: false,
             message: "Server error",
         });
     }
@@ -963,19 +606,11 @@ export const getMyBankTransferOrder = async (
    GET USER BANK TRANSFER ORDERS
    ============================================================ */
 
-/**
- * GET /api/user/bank-transfer/orders
- */
-export const getMyBankTransferOrders = async (
-    req,
-    res
-) => {
+export const getMyBankTransferOrders = async (req, res) => {
     try {
         const orders = await Order.find({
             userId: req.user._id,
-
-            "payment.method":
-                "BANK_TRANSFER",
+            "payment.method": "BANK_TRANSFER",
         }).sort({
             createdAt: -1,
         });
@@ -1003,36 +638,22 @@ export const getMyBankTransferOrders = async (
    ADMIN - LIST BANK TRANSFERS
    ============================================================ */
 
-/**
- * GET /api/admin/bank-transfer/orders
- *
- * Optional:
- *
- * ?verificationStatus=PENDING_VERIFICATION
- */
-export const adminListBankTransfers = async (
-    req,
-    res
-) => {
+export const adminListBankTransfers = async (req, res) => {
     try {
         const {
             verificationStatus,
         } = req.query;
 
         const filter = {
-            "payment.method":
-                "BANK_TRANSFER",
+            "payment.method": "BANK_TRANSFER",
         };
 
         if (verificationStatus) {
-            filter[
-                "bankTransfer.verificationStatus"
-            ] = verificationStatus;
+            filter["bankTransfer.verificationStatus"] =
+                verificationStatus;
         }
 
-        const orders = await Order.find(
-            filter
-        )
+        const orders = await Order.find(filter)
             .sort({
                 "bankTransfer.submittedAt": -1,
             })
@@ -1061,6 +682,71 @@ export const adminListBankTransfers = async (
 };
 
 /* ============================================================
+   ADMIN - PAYMENT STATUS HELPERS
+   ============================================================ */
+
+/*
+ * NOTE:
+ * This reversal adjusts order-level totals only.
+ * It does not reconcile per-product payment ledgers or foreign
+ * currency conversion fields. Test those order types separately
+ * before using status reversals on live orders.
+ */
+
+const reverseVerifiedBankTransfer = (order) => {
+    if (
+        order.bankTransfer?.verificationStatus !== "VERIFIED"
+    ) {
+        return;
+    }
+
+    const received = Number(
+        order.bankTransfer.amountReceived || 0
+    );
+
+    const paidAmount = Number(order.paidAmount || 0);
+    const advancePaid = Number(order.advancePaid || 0);
+    const grandTotal = Number(order.grandTotal || 0);
+
+    const revisedPaid = Math.max(
+        0,
+        paidAmount - received
+    );
+
+    order.paidAmount = revisedPaid;
+
+    order.advancePaid = Math.max(
+        0,
+        advancePaid - received
+    );
+
+    order.pendingAmount = Math.max(
+        0,
+        grandTotal - revisedPaid
+    );
+
+    order.payment.status =
+        revisedPaid >= grandTotal
+            ? "Fully Paid"
+            : "Ad Paid";
+
+    order.status =
+        revisedPaid > 0
+            ? "CHARGED"
+            : "PENDING";
+
+    order.bankTransfer.amountReceived = undefined;
+    order.bankTransfer.amountReceivedINR = undefined;
+};
+
+const findBankTransferOrder = (id) => {
+    return Order.findOne({
+        _id: id,
+        "payment.method": "BANK_TRANSFER",
+    });
+};
+
+/* ============================================================
    ADMIN - VERIFY BANK TRANSFER
    ============================================================ */
 
@@ -1068,15 +754,12 @@ export const adminListBankTransfers = async (
  * PATCH /api/admin/bank-transfer/orders/:id/verify
  *
  * Body:
- *
  * {
  *   "amountReceived": 1261065.09
  * }
  */
-export const adminVerifyBankTransfer = async (
-    req,
-    res
-) => {
+
+export const adminVerifyBankTransfer = async (req, res) => {
     try {
         const amountReceived = Number(
             req.body?.amountReceived
@@ -1088,36 +771,23 @@ export const adminVerifyBankTransfer = async (
         ) {
             return res.status(400).json({
                 success: false,
-                message:
-                    "amountReceived is required",
+                message: "A valid amountReceived is required",
             });
         }
 
-        /* --------------------------------------------------------
-           FIND PENDING ORDER
-        -------------------------------------------------------- */
-
-        const order = await Order.findOne({
-            _id: req.params.id,
-
-            "bankTransfer.verificationStatus":
-                "PENDING_VERIFICATION",
-        });
+        const order = await findBankTransferOrder(
+            req.params.id
+        );
 
         if (!order) {
             return res.status(404).json({
                 success: false,
-                message:
-                    "Order not awaiting verification",
+                message: "Bank transfer order not found",
             });
         }
 
-        /* --------------------------------------------------------
-           EXPECTED AMOUNT
-        -------------------------------------------------------- */
-
         const amountExpected = Number(
-            order.bankTransfer.amountExpected
+            order.bankTransfer?.amountExpected
         );
 
         if (
@@ -1126,76 +796,48 @@ export const adminVerifyBankTransfer = async (
         ) {
             return res.status(400).json({
                 success: false,
-                message:
-                    "Invalid expected payment amount",
+                message: "Invalid expected payment amount",
             });
         }
 
-        /* --------------------------------------------------------
-           CHECK PAYMENT AMOUNT
-        -------------------------------------------------------- */
-
-        if (
-            amountReceived <
-            amountExpected
-        ) {
+        if (amountReceived < amountExpected) {
             return res.status(400).json({
                 success: false,
-                message:
-                    "Amount received is less than expected",
+                message: "Amount received is less than expected",
             });
         }
 
-        /* --------------------------------------------------------
-           DETERMINE ADVANCE / FULL
-        -------------------------------------------------------- */
+        // Reverse the previous bank-transfer credit if it was verified.
+        reverseVerifiedBankTransfer(order);
 
         const grandTotal = Number(
-            order.grandTotal
+            order.grandTotal || 0
         );
 
         const isAdvance =
-            amountExpected <
-            grandTotal;
-
-        /* --------------------------------------------------------
-           UPDATE ORDER
-        -------------------------------------------------------- */
-
-        order.status = "CHARGED";
-
-        /*
-         * IMPORTANT:
-         *
-         * Only after admin verifies payment:
-         *
-         * Ad Paid
-         * OR
-         * Fully Paid
-         */
-        order.payment.status = isAdvance
-            ? "Ad Paid"
-            : "Fully Paid";
+            amountExpected < grandTotal;
 
         order.paidAmount =
+            Number(order.paidAmount || 0) +
             amountReceived;
 
         if (isAdvance) {
             order.advancePaid =
+                Number(order.advancePaid || 0) +
                 amountReceived;
-
-            order.pendingAmount =
-                Math.max(
-                    0,
-                    grandTotal -
-                        amountReceived
-                );
-        } else {
-            /*
-             * Full payment means nothing pending.
-             */
-            order.pendingAmount = 0;
         }
+
+        order.pendingAmount = Math.max(
+            0,
+            grandTotal - Number(order.paidAmount || 0)
+        );
+
+        order.payment.status =
+            order.pendingAmount <= 0
+                ? "Fully Paid"
+                : "Ad Paid";
+
+        order.status = "CHARGED";
 
         order.bankTransfer.verificationStatus =
             "VERIFIED";
@@ -1209,6 +851,9 @@ export const adminVerifyBankTransfer = async (
         order.bankTransfer.verifiedAt =
             new Date();
 
+        order.bankTransfer.rejectionReason =
+            undefined;
+
         await order.save();
 
         console.log(
@@ -1216,17 +861,9 @@ export const adminVerifyBankTransfer = async (
             String(order._id)
         );
 
-        console.log(
-            "[bank-transfer] Payment status:",
-            order.payment.status
-        );
-
         return res.json({
             success: true,
-
-            message:
-                "Bank transfer verified successfully",
-
+            message: "Bank transfer verified successfully",
             order,
         });
     } catch (error) {
@@ -1252,15 +889,12 @@ export const adminVerifyBankTransfer = async (
  * PATCH /api/admin/bank-transfer/orders/:id/reject
  *
  * Body:
- *
  * {
  *   "reason": "Receipt is not clear"
  * }
  */
-export const adminRejectBankTransfer = async (
-    req,
-    res
-) => {
+
+export const adminRejectBankTransfer = async (req, res) => {
     try {
         const reason =
             typeof req.body?.reason === "string"
@@ -1270,46 +904,36 @@ export const adminRejectBankTransfer = async (
         if (!reason) {
             return res.status(400).json({
                 success: false,
-                message:
-                    "Rejection reason is required",
+                message: "Rejection reason is required",
             });
         }
 
-        const order =
-            await Order.findOneAndUpdate(
-                {
-                    _id: req.params.id,
-
-                    "bankTransfer.verificationStatus":
-                        "PENDING_VERIFICATION",
-                },
-
-                {
-                    "bankTransfer.verificationStatus":
-                        "REJECTED",
-
-                    "bankTransfer.rejectionReason":
-                        reason,
-
-                    "bankTransfer.verifiedBy":
-                        adminId(req),
-
-                    "bankTransfer.verifiedAt":
-                        new Date(),
-                },
-
-                {
-                    new: true,
-                }
-            );
+        const order = await findBankTransferOrder(
+            req.params.id
+        );
 
         if (!order) {
             return res.status(404).json({
                 success: false,
-                message:
-                    "Order not awaiting verification",
+                message: "Bank transfer order not found",
             });
         }
+
+        reverseVerifiedBankTransfer(order);
+
+        order.bankTransfer.verificationStatus =
+            "REJECTED";
+
+        order.bankTransfer.rejectionReason =
+            reason;
+
+        order.bankTransfer.verifiedBy =
+            adminId(req);
+
+        order.bankTransfer.verifiedAt =
+            new Date();
+
+        await order.save();
 
         console.log(
             "[bank-transfer] Payment REJECTED:",
@@ -1318,10 +942,7 @@ export const adminRejectBankTransfer = async (
 
         return res.json({
             success: true,
-
-            message:
-                "Bank transfer rejected successfully",
-
+            message: "Bank transfer rejected successfully",
             order,
         });
     } catch (error) {
@@ -1340,44 +961,52 @@ export const adminRejectBankTransfer = async (
 };
 
 /* ============================================================
-   ADMIN - RETURN REJECTED TRANSFER TO PENDING
+   ADMIN - RETURN BANK TRANSFER TO PENDING
    ============================================================ */
 
 /**
  * PATCH /api/admin/bank-transfer/orders/:id/pending
  *
- * Allows an admin to change:
+ * Allows:
  * REJECTED -> PENDING_VERIFICATION
- *
- * A verified payment cannot be downgraded.
+ * VERIFIED -> PENDING_VERIFICATION
  */
+
 export const adminResetBankTransferToPending = async (
     req,
     res
 ) => {
     try {
-        const order = await Order.findOne({
-            _id: req.params.id,
-            "payment.method": "BANK_TRANSFER",
-            "bankTransfer.verificationStatus": "REJECTED",
-        });
+        const order = await findBankTransferOrder(
+            req.params.id
+        );
 
         if (!order) {
             return res.status(404).json({
                 success: false,
-                message:
-                    "Only a rejected bank transfer can be returned to pending verification.",
+                message: "Bank transfer order not found",
             });
         }
 
-        // Reset the verification decision.
+        reverseVerifiedBankTransfer(order);
+
         order.bankTransfer.verificationStatus =
             "PENDING_VERIFICATION";
 
-        order.bankTransfer.rejectionReason = undefined;
-        order.bankTransfer.verifiedBy = undefined;
-        order.bankTransfer.verifiedAt = undefined;
-        order.bankTransfer.amountReceived = undefined;
+        order.bankTransfer.rejectionReason =
+            undefined;
+
+        order.bankTransfer.verifiedBy =
+            undefined;
+
+        order.bankTransfer.verifiedAt =
+            undefined;
+
+        order.bankTransfer.amountReceived =
+            undefined;
+
+        order.bankTransfer.amountReceivedINR =
+            undefined;
 
         await order.save();
 
@@ -1389,7 +1018,7 @@ export const adminResetBankTransferToPending = async (
         return res.json({
             success: true,
             message:
-                "Bank transfer returned to pending verification.",
+                "Bank transfer returned to pending verification",
             order,
         });
     } catch (error) {
@@ -1406,4 +1035,3 @@ export const adminResetBankTransferToPending = async (
         });
     }
 };
-

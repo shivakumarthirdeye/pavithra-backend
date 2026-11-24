@@ -14,7 +14,15 @@ export const getOrderStatistics = async (req, res, next) => {
         // Aggregate total statistics considering only the latest product status
         const totalStats = await Order.aggregate([
             {
-                $match: { isTrashed: false }  // Remove orderType filter
+                $match: {
+    isTrashed: false,
+    $nor: [
+        {
+            status: "PENDING",
+            "payment.method": "HDFC"
+        }
+    ]
+}// Remove orderType filter
             },
             {
                 $unwind: "$products"  // Unwind the products array to access status inside products
@@ -116,7 +124,16 @@ export const getAllOrder = async (req, res, next) => {
         const endDate = isValidDate(req.query.endDate) ? new Date(req.query.endDate) : null;
 
         // Initialize dynamic match conditions
-        const matchConditions = { isTrashed: false, isMutlipleOrder };
+        const matchConditions = {
+    isTrashed: false,
+    isMutlipleOrder,
+    $nor: [
+        {
+            status: "PENDING",
+            "payment.method": "HDFC"
+        }
+    ]
+};
 
         if (startDate && endDate) {
             matchConditions.createdAt = { $gte: startDate, $lte: endDate };
@@ -269,7 +286,15 @@ export const getAllOrderWithMultipleProducts = async (req, res, next) => {
         const endDate = isValidDate(req.query.endDate) ? new Date(req.query.endDate) : null;
 
         // Initialize dynamic match conditions
-        const matchConditions = { isTrashed: false };
+        const matchConditions = {
+    isTrashed: false,
+    $nor: [
+        {
+            status: "PENDING",
+            "payment.method": "HDFC"
+        }
+    ]
+};
 
         if (startDate && endDate) {
             matchConditions.createdAt = { $gte: startDate, $lte: endDate };
@@ -360,7 +385,15 @@ export const getAllOrderExport = async (req, res, next) => {
     try {
         const isTrashed = req.query.isTrashed === "true" ? true : false;
 
-        const matchConditions = { isTrashed: isTrashed };
+        const matchConditions = {
+    isTrashed: isTrashed,
+    $nor: [
+        {
+            status: "PENDING",
+            "payment.method": "HDFC"
+        }
+    ]
+};
 
         const data = await Order.aggregate([
             { $match: matchConditions },

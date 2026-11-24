@@ -156,7 +156,7 @@ export const saveOrderDraft = async (req, res, next) => {
         payment: {
             ...payment,
             id: orderId,
-            status: payment && payment.status ? payment.status : "Fully Paid",
+            status: "Pending",
             method: payment && payment.method ? payment.method : "HDFC"
         }
     });

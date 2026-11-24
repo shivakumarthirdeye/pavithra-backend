@@ -4,12 +4,7 @@ import User from "../models/userModels/user_model.js";
 import mongoose from "mongoose";
 import { getFirebaseMessaging } from "../notifyRate.js";
 
-const formatMoney = (amount, currency = "INR") =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(Number(amount) || 0);
+
 
 // -----------------------------------------------------
 // CUSTOMER NOTIFICATION TEMPLATES
@@ -31,18 +26,15 @@ export const TEMPLATES = {
     message: `Your ${ctx.product} (Order #${ctx.orderNo}) has been delivered.`,
   }),
 
-  payment_verified: (ctx) => ({
-    title: "Payment Verified",
-    message:
-      ctx.amount != null
-        ? `Your payment of ${formatMoney(ctx.amount, ctx.currency)} for Order #${ctx.orderNo} has been successfully verified.`
-        : `Your payment for Order #${ctx.orderNo} has been successfully verified.`,
-  }),
+ payment_verified: (ctx) => ({
+  title: "Payment Verified",
+  message: `Your full payment for Order #${ctx.orderNo} has been successfully verified.`,
+}),
 
-  advance_payment: (ctx) => ({
-    title: "Advance Payment Completed",
-    message: `Your ${ctx.percent || 50}% advance payment of ${formatMoney(ctx.amount, ctx.currency)} for Order #${ctx.orderNo} has been verified.`,
-  }),
+ advance_payment: (ctx) => ({
+  title: "Advance Payment Completed",
+  message: `Your ${ctx.percent || 50}% advance payment for Order #${ctx.orderNo} has been verified.`,
+}),
 
   payment_failed: (ctx) => ({
     title: "Payment Verification Failed",
