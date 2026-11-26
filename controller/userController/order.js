@@ -402,7 +402,7 @@ export const handlePaymentResponse = async (req, res, next) => {
     const paymentHandler = PaymentHandler.getInstance();
 
     if (!orderId) return next(new CustomError("Order ID not found", 404));
-    console.log("Expected Signature Key ===>", paymentHandler.getResponseKey());
+    
     try {
 
         const orderStatusResp = await paymentHandler.orderStatus(orderId);
@@ -505,7 +505,7 @@ export const placeOrder = async (req, res, next) => {
     const userId = req.user?._id
     const { razorpay_order_id, razorpay_signature, razorpay_payment_id } = req.body
 
-    console.log('req.bosy=====', req.body);
+    
 
     const requestedMethod = String(
         req.body?.payment_method ?? req.body?.payment?.method ?? ""
@@ -525,10 +525,16 @@ export const placeOrder = async (req, res, next) => {
         looksLikeRazorpay,
         hasHdfcOrderId,
     });
+// Explicit payment method takes priority.
+if (requestedMethod === "HDFC") {
+    return placeHdfcOrder(req, res, next);
+}
 
-    if (!looksLikeRazorpay && (requestedMethod === "HDFC" || hasHdfcOrderId)) {
-        return placeHdfcOrder(req, res, next);
-    }
+// Backward compatibility for older HDFC requests without
+// an explicit payment method.
+if (!looksLikeRazorpay && hasHdfcOrderId) {
+    return placeHdfcOrder(req, res, next);
+}
 
     try {
         const { billingAddress, couponCode, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, paidAmount, payment } = req.body;

@@ -1,4 +1,3 @@
-
 import { broadcast } from "../../config/websocket.js";
 import Notification from "../../models/adminModels/notificationModel.js";
 import Order from "../../models/commonModel/orderModel.js";
@@ -72,6 +71,113 @@ const markOrderFullyPaid = (order) => {
     }
 
     order.payment.status = "Fully Paid";
+    order.markModified("payment");
+};
+
+/* ======================================================
+   REVERSAL HELPERS
+   Used when an admin changes a VERIFIED remaining payment
+   back to Pending or Rejected.
+====================================================== */
+
+const VERIFIED_STATUSES = ["VERIFIED", "APPROVED"];
+
+// Razorpay / HDFC payments are confirmed by the gateway itself.
+const GATEWAY_METHODS = ["RAZORPAY", "HDFC"];
+
+const isVerifiedEntry = (entry) =>
+    VERIFIED_STATUSES.includes(
+        String(entry?.status ?? "").trim().toUpperCase()
+    );
+
+const productPrice = (product) =>
+    Math.max(
+        0,
+        Number(product?.sellingPrice ?? product?.totalPrice ?? 0)
+    );
+
+/*
+ * Which products carry the pending balance, and each one's share.
+ * Made-to-order products carry it when the order has any; otherwise
+ * all products share it. Shares follow the product price.
+ */
+const getBalanceShares = (products) => {
+    const list = Array.isArray(products) ? products : [];
+
+    const madeToOrder = list.filter(
+        (product) => product?.orderType === "Made to orders"
+    );
+
+    const targets = madeToOrder.length ? madeToOrder : list;
+
+    const total = targets.reduce(
+        (sum, product) => sum + productPrice(product),
+        0
+    );
+
+    return targets.map((product) => ({
+        product,
+        share:
+            total > 0
+                ? productPrice(product) / total
+                : 1 / targets.length,
+    }));
+};
+
+/*
+ * Takes a verified remaining payment back out of the order totals and
+ * re-opens the balance it had paid.
+ *
+ * NOTE: when the receipt was approved, per-product pending amounts were
+ * set to 0 and the old values were not saved, so they are rebuilt here
+ * by splitting the restored balance across products by price.
+ */
+const reopenOrderBalance = (order, amount) => {
+    const grandTotal = round2(order.grandTotal ?? 0);
+
+    const revisedPaid = round2(
+        Math.max(0, Number(order.paidAmount ?? 0) - amount)
+    );
+
+    const restoredPending = round2(
+        Math.max(0, grandTotal - revisedPaid)
+    );
+
+    order.paidAmount = revisedPaid;
+    order.pendingAmount = restoredPending;
+    order.advancePaid = revisedPaid;
+
+    if (Array.isArray(order.products) && order.products.length) {
+        order.products.forEach((product) => {
+            product.pendingAmount = 0;
+            product.adPaymentAmount = 0;
+        });
+
+        getBalanceShares(order.products).forEach(
+            ({ product, share }) => {
+                product.pendingAmount = round2(
+                    restoredPending * share
+                );
+                product.adPaymentAmount = round2(
+                    revisedPaid * share
+                );
+            }
+        );
+
+        order.markModified("products");
+    }
+
+    if (!order.payment) {
+        order.payment = {};
+    }
+
+    order.payment.status =
+        restoredPending <= 0.01
+            ? "Fully Paid"
+            : revisedPaid > 0.01
+                ? "Ad Paid"
+                : undefined;
+
     order.markModified("payment");
 };
 
@@ -271,9 +377,13 @@ export const submitRemainingBankTransfer = async (
 
    Body:
    {
-       "action": "APPROVE" | "REJECT",
-       "note": "Optional review note"
+       "action": "APPROVE" | "REJECT" | "PENDING",
+       "note": "Optional review note (required for REJECT)"
    }
+
+   The admin can move a payment between Verified, Rejected and
+   Pending verification at any time. Changing a VERIFIED payment
+   takes its amount back out of the order totals first.
 ====================================================== */
 
 export const reviewRemainingPayment = async (
@@ -283,7 +393,30 @@ export const reviewRemainingPayment = async (
 ) => {
     try {
         const { id, paymentId } = req.params;
-        const { action, note } = req.body;
+
+        const action = String(req.body?.action ?? "")
+            .trim()
+            .toUpperCase();
+
+        const note =
+            typeof req.body?.note === "string"
+                ? req.body.note.trim()
+                : "";
+
+        if (!["APPROVE", "REJECT", "PENDING"].includes(action)) {
+            return next(
+                new CustomError("Invalid action", 400)
+            );
+        }
+
+        if (action === "REJECT" && !note) {
+            return next(
+                new CustomError(
+                    "Rejection reason is required",
+                    400
+                )
+            );
+        }
 
         const order = await Order.findById(id);
 
@@ -295,19 +428,55 @@ export const reviewRemainingPayment = async (
 
         const entry = order.remainingPayments?.id(paymentId);
 
+        if (!entry) {
+            return next(
+                new CustomError("Payment entry not found", 404)
+            );
+        }
+
+        const nextStatus = {
+            APPROVE: "VERIFIED",
+            REJECT: "REJECTED",
+            PENDING: "PENDING_VERIFICATION",
+        }[action];
+
+        const wasVerified = isVerifiedEntry(entry);
+
+        const currentStatus = wasVerified
+            ? "VERIFIED"
+            : String(
+                entry.status || "PENDING_VERIFICATION"
+            );
+
+        // Nothing to change.
+        if (currentStatus === nextStatus) {
+            return res.status(200).json({
+                success: true,
+                message: "Payment is already in this status",
+                order,
+            });
+        }
+
+        // Gateway payments are confirmed by Razorpay / HDFC themselves.
         if (
-            !entry ||
-            entry.status !== "PENDING_VERIFICATION"
+            GATEWAY_METHODS.includes(
+                String(entry.method ?? "").toUpperCase()
+            )
         ) {
             return next(
                 new CustomError(
-                    "Nothing to review",
+                    "Razorpay and HDFC payments are confirmed by the gateway and cannot be changed here",
                     400
                 )
             );
         }
 
-        if (action === "APPROVE") {
+        // Take a verified payment back out of the order totals first.
+        if (wasVerified) {
+            reopenOrderBalance(order, round2(entry.amount));
+        }
+
+        if (nextStatus === "VERIFIED") {
             const pending = round2(
                 getOrderPendingAmount(order)
             );
@@ -315,7 +484,7 @@ export const reviewRemainingPayment = async (
             if (pending <= 0) {
                 return next(
                     new CustomError(
-                        "Order is already fully paid",
+                        "Order is already fully paid. Change the other verified payment first.",
                         400
                     )
                 );
@@ -323,9 +492,7 @@ export const reviewRemainingPayment = async (
 
             const receiptAmount = round2(entry.amount);
 
-            if (
-                Math.abs(receiptAmount - pending) > 0.01
-            ) {
+            if (Math.abs(receiptAmount - pending) > 0.01) {
                 return next(
                     new CustomError(
                         `Receipt amount does not match the pending amount (${pending})`,
@@ -336,35 +503,28 @@ export const reviewRemainingPayment = async (
 
             // Update order totals only after admin approval.
             markOrderFullyPaid(order);
-
-            entry.status = "VERIFIED";
-        } else if (action === "REJECT") {
-            // Rejection does not change payment totals.
-            entry.status = "REJECTED";
-        } else {
-            return next(
-                new CustomError(
-                    "Invalid action",
-                    400
-                )
-            );
         }
 
-        entry.reviewNote =
-            typeof note === "string" && note.trim()
-                ? note.trim()
-                : undefined;
+        entry.status = nextStatus;
 
-        entry.reviewedAt = new Date();
+        if (nextStatus === "PENDING_VERIFICATION") {
+            entry.reviewNote = undefined;
+            entry.reviewedAt = undefined;
+        } else {
+            entry.reviewNote = note || undefined;
+            entry.reviewedAt = new Date();
+        }
 
         await order.save();
 
         return res.status(200).json({
             success: true,
             message:
-                action === "APPROVE"
+                nextStatus === "VERIFIED"
                     ? "Remaining payment verified successfully"
-                    : "Remaining payment rejected",
+                    : nextStatus === "REJECTED"
+                        ? "Remaining payment rejected"
+                        : "Remaining payment returned to pending verification",
             order,
         });
     } catch (error) {
