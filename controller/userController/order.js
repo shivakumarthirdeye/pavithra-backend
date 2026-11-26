@@ -356,43 +356,73 @@ const runHdfcPostPaymentSteps = async (order, orderStatusResp) => {
 
 export const saveOrderDraft = async (req, res, next) => {
     const userId = req.user?._id;
-    const orderId = req.body.order_id || `order_${Date.now()}`; // fallback if not sent
-    let isMutlipleOrder = false
-    const { billingAddress, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, payment } = req.body;
+    const orderId = req.body.order_id || `order_${Date.now()}`;
 
     try {
-        // Checked here, before the customer pays, so a paid order is never
-        // rejected afterwards for missing documents.
+        if (!userId) {
+            return next(new CustomError("User not found", 401));
+        }
+
+        if (!Array.isArray(req.body.products) || req.body.products.length === 0) {
+            return next(new CustomError("Order products are required", 400));
+        }
+
         if (!hasIdentityDocuments(req.body)) {
             return next(
-                new CustomError('PAN or driving licence details are required', 400)
+                new CustomError(
+                    "PAN or driving licence details are required",
+                    400
+                )
             );
         }
 
-        if (req.body.products.length > 1) {
-            isMutlipleOrder = true
+        // Prevent duplicate drafts for the same HDFC order ID.
+        const existingDraft = await Order.findOne({
+            hdfc_order_id: orderId,
+            userId,
+        });
+
+        if (existingDraft) {
+            return sendResponse(res, 200, {
+                message: "Order draft already exists",
+                draft: existingDraft,
+            });
         }
 
         await saveUserBillingDetails(userId, req.body);
 
+        const payment = {
+            ...(req.body.payment || {}),
+            id: orderId,
+            method: "HDFC",
+        };
+
+        // Do not set payment.status to "Pending".
+        // The order-level status represents the unpaid draft.
+        delete payment.status;
+
         const draft = await Order.create({
             ...req.body,
             hdfc_order_id: orderId,
-            isMutlipleOrder,
+            isMutlipleOrder: req.body.products.length > 1,
             userId,
             status: "PENDING",
-            payment: {
-                ...payment,
-                id: orderId,
-                status: "Pending",
-                method: payment && payment.method ? payment.method : "HDFC"
-            }
+            payment,
         });
 
-        return sendResponse(res, 200, { message: "Order draft saved", draft });
+        return sendResponse(res, 200, {
+            message: "Order draft saved",
+            draft,
+        });
     } catch (error) {
         console.error("[saveOrderDraft] failed:", error);
-        return next(new CustomError(error.message || "Failed to save order draft", 500));
+
+        return next(
+            new CustomError(
+                error.message || "Failed to save order draft",
+                500
+            )
+        );
     }
 };
 
