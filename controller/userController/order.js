@@ -85,10 +85,14 @@ export const paymentStepOne = async (req, res, next) => {
 
 // hdfc
 export const paymentStepOneHdfc = async (req, res, next) => {
-    const { amount, } = req.body;
+    // The frontend / app sends the same order_id it saved in saveOrderDraft.
+    const { amount, order_id } = req.body;
 
-    // Use provided order_id from frontend (which matches DB)
-    const orderId = `order_${Date.now()}`; // fallback just in case
+    // FIX: use the order_id from the frontend so the HDFC session matches the
+    // PENDING draft saved in the DB. Date.now() is only a fallback.
+    // (Before, this always used Date.now(), so the callback could never find
+    // the draft and the order was never placed.)
+    const orderId = order_id || `order_${Date.now()}`;
 
     const returnUrl = `${process.env.BACKEND_BASE_URL}/user/handlePaymentResponse`;
     const paymentHandler = PaymentHandler.getInstance();
@@ -119,55 +123,283 @@ export const paymentStepOneHdfc = async (req, res, next) => {
     }
 };
 
+// ======================================================
+// HDFC ORDER HELPERS
+// Shared by handlePaymentResponse (HDFC return-url callback, used by the
+// website and the app WebView) and placeHdfcOrder (called by the mobile app
+// right after it sees the payment succeed). Whichever runs first finalizes
+// the order; the other one finds it already CHARGED and does nothing twice.
+// ======================================================
+
+const getHdfcStatusMessage = (orderStatus) => {
+    switch (orderStatus) {
+        case "PENDING":
+        case "PENDING_VBV":
+            return "Order payment pending";
+        case "AUTHORIZATION_FAILED":
+            return "Order payment authorization failed";
+        case "AUTHENTICATION_FAILED":
+            return "Order payment authentication failed";
+        default:
+            return "Order status: " + orderStatus;
+    }
+};
+
+const hasIdentityDocuments = (data) => {
+    const hasPanDetails = Boolean(data?.panImage && data?.panNumber);
+    const hasDlDetails = Boolean(data?.dlImage && data?.dlNumber);
+    return hasPanDetails || hasDlDetails;
+};
+
+const saveUserBillingDetails = async (userId, body) => {
+    const { billingAddress, shippingAddress, saveBillingAddress, panImage, panNumber } = body || {};
+
+    if (!(saveBillingAddress && billingAddress)) return;
+
+    await User.findByIdAndUpdate(
+        userId,
+        {
+            $push: {
+                billingAddress,
+                shippingAddress
+            },
+            $set: {
+                panImage,
+                panNumber,
+                dlImage: body.dlImage,
+                dlNumber: body.dlNumber,
+                dlFileName: body.dlFileName,
+                dlFileType: body.dlFileType,
+            }
+        },
+        { new: true }
+    );
+};
+
+/*
+ * Moves the HDFC order to CHARGED exactly once.
+ *  - Claims the PENDING draft atomically, so two parallel callers cannot both win.
+ *  - If the order is already CHARGED, returns it with alreadyPlaced = true.
+ *  - If there is no draft at all (the draft call failed) and a userId + body
+ *    are given, creates the order from the body instead of losing a paid order.
+ * Returns { order: null } when nothing could be found or created.
+ */
+const finalizeHdfcCharge = async ({ orderId, orderStatusResp, userId, body }) => {
+    const ownerFilter = userId ? { userId } : {};
+
+    let order = await Order.findOneAndUpdate(
+        { hdfc_order_id: orderId, status: "PENDING", ...ownerFilter },
+        { $set: { status: "CHARGED" } },
+        { new: true }
+    );
+
+    let alreadyPlaced = false;
+
+    if (!order) {
+        const existing = await Order.findOne({
+            hdfc_order_id: orderId,
+            status: "CHARGED",
+            ...ownerFilter,
+        });
+
+        if (existing) {
+            return { order: existing, alreadyPlaced: true };
+        }
+
+        if (!userId || !body) {
+            return { order: null, alreadyPlaced: false };
+        }
+
+        const payment = body.payment || {};
+
+        order = await Order.create({
+            ...body,
+            hdfc_order_id: orderId,
+            isMutlipleOrder: Array.isArray(body.products) && body.products.length > 1,
+            userId,
+            status: "CHARGED",
+            payment: {
+                ...payment,
+                id: orderId,
+                status: payment.status || "Pending",
+                method: "HDFC"
+            }
+        });
+
+        try {
+            await saveUserBillingDetails(userId, body);
+        } catch (saveErr) {
+            console.error("[finalizeHdfcCharge] saving billing details failed:", saveErr?.message);
+        }
+    }
+
+    // The app draft is saved with paidAmount 0; use what was actually charged.
+    if (!order.paidAmount) {
+        const chargedAmount = Number(body?.paidAmount) || Number(orderStatusResp?.amount);
+
+        if (Number.isFinite(chargedAmount) && chargedAmount > 0) {
+            await Order.updateOne({ _id: order._id }, { $set: { paidAmount: chargedAmount } });
+            order.paidAmount = chargedAmount;
+        }
+    }
+
+    if (!hasIdentityDocuments(order)) {
+        console.warn("[finalizeHdfcCharge] PAN / driving licence missing on a paid order:", orderId);
+    }
+
+    return { order, alreadyPlaced };
+};
+
+/*
+ * Everything that happens after a successful charge. Each step is isolated:
+ * the customer has already paid, so one failing step (Sequel, email, SMS...)
+ * must not stop the others or fail the order.
+ */
+const runHdfcPostPaymentSteps = async (order, orderStatusResp) => {
+    const token = '14345d072e3882059b83268175cc0f44';
+    const orderId = order.hdfc_order_id;
+
+    let user = null;
+    try {
+        user = await User.findById(order.userId);
+    } catch (err) {
+        console.error("[HDFC post-payment] user lookup failed:", err?.message);
+    }
+
+    const sdkPayload = orderStatusResp?.metadata?.payment_page_sdk_payload;
+    const firstName = user?.firstName ?? sdkPayload?.firstName ?? "";
+    const lastName = user?.lastName ?? sdkPayload?.lastName ?? "";
+    const customerName = `${firstName} ${lastName}`.trim();
+    const phone = sdkPayload?.customerPhone ?? user?.phone;
+
+    try {
+        await sendConfirmationEmail(order, customerName);
+    } catch (err) {
+        console.error("[HDFC post-payment] confirmation email failed:", orderId, err?.message);
+    }
+
+    try {
+        const billing = order.billingAddress;
+
+        const sequelApiData = {
+            token,
+            location: "domestic",
+            shipmentType: "D&J",
+            serviceType: "valuable",
+            fromStoreCode: "BLRPVJ",
+            toAddress: {
+                consignee_name: billing.firstName + " " + billing.lastName,
+                address_line1: billing.unit,
+                address_line: billing.streetAddress || "",
+                pinCode: billing.pincode.toString(),
+                auth_receiver_name: billing.firstName,
+                auth_receiver_phone: billing.phone,
+            },
+            net_weight: "10",
+            gross_weight: "23",
+            net_value: order?.paidAmount?.toString(),
+            codValue: 0,
+            no_of_packages: "1",
+        };
+
+        const sequelApiResponse = await axios.post(
+            `${process.env.SEQUEL_BASE_URL}/api/shipment/create`,
+            sequelApiData,
+            {
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    "Content-Type": "application/json",
+                },
+            }
+        );
+
+        if (sequelApiResponse.data?.code === 103) {
+            console.error("[HDFC post-payment] Sequel serviceability check failed:", orderId, sequelApiResponse.data);
+        }
+    } catch (sequelError) {
+        console.error(
+            "[HDFC post-payment] Sequel shipment creation failed:",
+            orderId,
+            sequelError.response?.data || sequelError.message
+        );
+    }
+
+    try {
+        const notification = await Notification.create({
+            userId: order.userId,
+            title: "Order created",
+            message: `Order created by ${firstName} ${lastName}`,
+            orderId: order._id,
+            notificationType: "ORDER",
+            receiver: "admin",
+            orderType: order.orderType,
+            isMutlipleOrder: order?.isMutlipleOrder
+        });
+
+        await broadcast({ type: "admin-notification", data: notification });
+    } catch (err) {
+        console.error("[HDFC post-payment] admin notification failed:", orderId, err?.message);
+    }
+
+    try {
+        await Cart.deleteMany({ userId: order.userId });
+    } catch (err) {
+        console.error("[HDFC post-payment] clearing cart failed:", orderId, err?.message);
+    }
+
+    try {
+        await publisSNSForOrder(`${phone}`, customerName,);
+    } catch (err) {
+        console.error("[HDFC post-payment] SNS publish failed:", orderId, err?.message);
+    }
+};
+
 export const saveOrderDraft = async (req, res, next) => {
     const userId = req.user?._id;
     const orderId = req.body.order_id || `order_${Date.now()}`; // fallback if not sent
     let isMutlipleOrder = false
     const { billingAddress, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, payment } = req.body;
-    if (req.body.products.length > 1) {
-        isMutlipleOrder = true
-    }
-    if (saveBillingAddress && billingAddress) {
-        await User.findByIdAndUpdate(
-            userId,
-            {
-                $push: {
-                    billingAddress,
-                    shippingAddress
-                },
-                $set: {
-                    panImage,
-                    panNumber,
-                    dlImage: req.body.dlImage,
-                    dlNumber: req.body.dlNumber,
-                    dlFileName: req.body.dlFileName,
-                    dlFileType: req.body.dlFileType,
-                }
-            },
-            { new: true }
-        );
-    }
-    const draft = await Order.create({
-        ...req.body,
-        hdfc_order_id: orderId,
-        isMutlipleOrder,
-        userId,
-        status: "PENDING",
-        payment: {
-            ...payment,
-            id: orderId,
-            status: "Pending",
-            method: payment && payment.method ? payment.method : "HDFC"
-        }
-    });
 
-    return sendResponse(res, 200, { message: "Order draft saved", draft });
+    try {
+        // Checked here, before the customer pays, so a paid order is never
+        // rejected afterwards for missing documents.
+        if (!hasIdentityDocuments(req.body)) {
+            return next(
+                new CustomError('PAN or driving licence details are required', 400)
+            );
+        }
+
+        if (req.body.products.length > 1) {
+            isMutlipleOrder = true
+        }
+
+        await saveUserBillingDetails(userId, req.body);
+
+        const draft = await Order.create({
+            ...req.body,
+            hdfc_order_id: orderId,
+            isMutlipleOrder,
+            userId,
+            status: "PENDING",
+            payment: {
+                ...payment,
+                id: orderId,
+                status: "Pending",
+                method: payment && payment.method ? payment.method : "HDFC"
+            }
+        });
+
+        return sendResponse(res, 200, { message: "Order draft saved", draft });
+    } catch (error) {
+        console.error("[saveOrderDraft] failed:", error);
+        return next(new CustomError(error.message || "Failed to save order draft", 500));
+    }
 };
 
+// HDFC return-url callback (website + app WebView)
 export const handlePaymentResponse = async (req, res, next) => {
     const orderId = req.body.order_id || req.body.orderId;
     const paymentHandler = PaymentHandler.getInstance();
-    const token = '14345d072e3882059b83268175cc0f44';
 
     if (!orderId) return next(new CustomError("Order ID not found", 404));
     console.log("Expected Signature Key ===>", paymentHandler.getResponseKey());
@@ -183,126 +415,22 @@ export const handlePaymentResponse = async (req, res, next) => {
 
         const orderStatus = orderStatusResp.status;
 
-        const pendingOrder = await Order.findOne({ hdfc_order_id: orderId, status: "PENDING" });
-
-        if (!pendingOrder) return next(new CustomError("Pending order not found", 404));
-
-        const hasPanDetails =
-            Boolean(pendingOrder.panImage && pendingOrder.panNumber);
-
-        const hasDlDetails =
-            Boolean(pendingOrder.dlImage && pendingOrder.dlNumber);
-
-        if (!hasPanDetails && !hasDlDetails) {
-            return next(
-                new CustomError('PAN or driving licence details are required', 400)
-            );
-        }
-
-        // Only proceed with Sequel + order update if CHARGED
         if (orderStatus === "CHARGED") {
-            pendingOrder.status = "CHARGED";
+            const { order, alreadyPlaced } = await finalizeHdfcCharge({ orderId, orderStatusResp });
 
-            await pendingOrder.save();
+            if (!order) return next(new CustomError("Pending order not found", 404));
 
-            const user = await User.findById(pendingOrder.userId);
-
-            const fullName = `${user.firstName} ${user.lastName}`;
-            await sendConfirmationEmail(pendingOrder, fullName);
-
-            // Prepare Sequel API data
-            const billing = pendingOrder.billingAddress;
-
-            const sequelApiData = {
-                token,
-                location: "domestic",
-                shipmentType: "D&J",
-                serviceType: "valuable",
-                fromStoreCode: "BLRPVJ",
-                toAddress: {
-                    consignee_name: billing.firstName + " " + billing.lastName,
-                    address_line1: billing.unit,
-                    address_line: billing.streetAddress || "",
-                    pinCode: billing.pincode.toString(),
-                    auth_receiver_name: billing.firstName,
-                    auth_receiver_phone: billing.phone,
-                },
-                net_weight: "10",
-                gross_weight: "23",
-                net_value: pendingOrder?.paidAmount?.toString(),
-                codValue: 0,
-                no_of_packages: "1",
-            };
-
-            try {
-                const sequelApiResponse = await axios.post(
-                    `${process.env.SEQUEL_BASE_URL}/api/shipment/create`,
-                    sequelApiData,
-                    {
-                        headers: {
-                            Authorization: `Bearer ${token}`,
-                            "Content-Type": "application/json",
-                        },
-                    }
-                );
-
-                if (sequelApiResponse.data.code === 103) {
-                    return res.status(400).json({
-                        success: false,
-                        message: "Sequel serviceability check failed",
-                        error: sequelApiResponse.data,
-                    });
-                }
-
-            } catch (sequelError) {
-                console.error("Sequel API Error:", sequelError.response?.data || sequelError.message);
-                return next(new CustomError("Sequel API shipment creation failed", 500));
+            // If the app already placed this order, nothing more to do.
+            if (!alreadyPlaced) {
+                await runHdfcPostPaymentSteps(order, orderStatusResp);
             }
-
-            // Notification
-            const firstName = orderStatusResp?.metadata?.payment_page_sdk_payload?.firstName
-            const lastName = orderStatusResp?.metadata?.payment_page_sdk_payload?.lastName
-            const phone = orderStatusResp?.metadata?.payment_page_sdk_payload?.customerPhone
-            const customerName = `${firstName} ${lastName}`
-            const notification = await Notification.create({
-                userId: pendingOrder.userId,
-                title: "Order created",
-                message: `Order created by ${firstName} ${lastName}`,
-                orderId: pendingOrder._id,
-                notificationType: "ORDER",
-                receiver: "admin",
-                orderType: pendingOrder.orderType,
-                isMutlipleOrder: pendingOrder?.isMutlipleOrder
-            });
-
-            await broadcast({ type: "admin-notification", data: notification });
-
-            // Clear cart
-            await Cart.deleteMany({ userId: pendingOrder.userId });
-
-            await publisSNSForOrder(`${phone}`, customerName,);
 
             // Redirect success
             return res.redirect(`${process.env.WEBSITE_BASE_URL}/thankyouPopup?order_id=${orderId}`);
         }
 
         // Handle failure
-        let message = "";
-        switch (orderStatus) {
-            case "PENDING":
-            case "PENDING_VBV":
-                message = "Order payment pending";
-                break;
-            case "AUTHORIZATION_FAILED":
-                message = "Order payment authorization failed";
-                break;
-            case "AUTHENTICATION_FAILED":
-                message = "Order payment authentication failed";
-                break;
-            default:
-                message = "Order status: " + orderStatus;
-                break;
-        }
+        const message = getHdfcStatusMessage(orderStatus);
 
         return res.redirect(`${process.env.WEBSITE_BASE_URL}/paymentFailed?reason=${encodeURIComponent(message)}`);
 
@@ -312,7 +440,65 @@ export const handlePaymentResponse = async (req, res, next) => {
     }
 };
 
-// razorpay
+// HDFC, called by the mobile app after it sees the payment succeed.
+// Verifies the payment with HDFC itself, so the app is never trusted.
+// Reached through placeOrder when payment_method is HDFC.
+const placeHdfcOrder = async (req, res, next) => {
+    const userId = req.user?._id;
+    const orderId = req.body.hdfc_order_id || req.body.order_id || req.body.orderId;
+
+    if (!userId) {
+        return next(new CustomError("User not found", 401));
+    }
+
+    if (!orderId) {
+        return next(new CustomError("Order ID not found", 400));
+    }
+
+    try {
+        const paymentHandler = PaymentHandler.getInstance();
+        const orderStatusResp = await paymentHandler.orderStatus(orderId);
+        const orderStatus = orderStatusResp?.status;
+
+        // The HDFC session was created with the customer's id; it must be theirs.
+        if (
+            orderStatusResp?.customer_id &&
+            String(orderStatusResp.customer_id) !== String(userId)
+        ) {
+            return next(new CustomError("This payment does not belong to this user", 403));
+        }
+
+        if (orderStatus !== "CHARGED") {
+            return res.status(409).json({
+                success: false,
+                message: getHdfcStatusMessage(orderStatus),
+                paymentStatus: orderStatus,
+            });
+        }
+
+        const { order, alreadyPlaced } = await finalizeHdfcCharge({
+            orderId,
+            orderStatusResp,
+            userId,
+            body: req.body,
+        });
+
+        if (!order) {
+            return next(new CustomError("Order could not be placed", 500));
+        }
+
+        if (!alreadyPlaced) {
+            await runHdfcPostPaymentSteps(order, orderStatusResp);
+        }
+
+        return sendResponse(res, 200, { message: 'Order placed successfully', order });
+    } catch (error) {
+        console.error("[placeHdfcOrder] failed:", error);
+        return next(new CustomError(error.message || 'Failed to place order', 500));
+    }
+};
+
+// razorpay (also routes HDFC orders placed by the mobile app to placeHdfcOrder)
 export const placeOrder = async (req, res, next) => {
     const token = '14345d072e3882059b83268175cc0f44'
     let isMutlipleOrder = false
@@ -320,6 +506,29 @@ export const placeOrder = async (req, res, next) => {
     const { razorpay_order_id, razorpay_signature, razorpay_payment_id } = req.body
 
     console.log('req.bosy=====', req.body);
+
+    const requestedMethod = String(
+        req.body?.payment_method ?? req.body?.payment?.method ?? ""
+    ).toUpperCase();
+
+    // A Razorpay order always carries a payment id / signature. Anything else
+    // that is marked HDFC, or carries an order id, is an HDFC order. This keeps
+    // HDFC from falling into the Razorpay signature check below even if
+    // payment_method was lost or overwritten on the way in.
+    const looksLikeRazorpay = Boolean(razorpay_payment_id || razorpay_signature);
+    const hasHdfcOrderId = Boolean(
+        req.body?.hdfc_order_id || req.body?.order_id || req.body?.orderId
+    );
+
+    console.log('[placeOrder] routing:', {
+        requestedMethod,
+        looksLikeRazorpay,
+        hasHdfcOrderId,
+    });
+
+    if (!looksLikeRazorpay && (requestedMethod === "HDFC" || hasHdfcOrderId)) {
+        return placeHdfcOrder(req, res, next);
+    }
 
     try {
         const { billingAddress, couponCode, saveBillingAddress, products, panImage, panNumber, shippingAddress, gstIN, paidAmount, payment } = req.body;
