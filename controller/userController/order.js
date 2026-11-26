@@ -184,18 +184,94 @@ const saveUserBillingDetails = async (userId, body) => {
  *    are given, creates the order from the body instead of losing a paid order.
  * Returns { order: null } when nothing could be found or created.
  */
-const finalizeHdfcCharge = async ({ orderId, orderStatusResp, userId, body }) => {
+const finalizeHdfcCharge = async ({
+    orderId,
+    orderStatusResp,
+    userId,
+    body,
+}) => {
     const ownerFilter = userId ? { userId } : {};
 
-    let order = await Order.findOneAndUpdate(
-        { hdfc_order_id: orderId, status: "PENDING", ...ownerFilter },
-        { $set: { status: "CHARGED" } },
-        { new: true }
-    );
+    let order = await Order.findOne({
+        hdfc_order_id: orderId,
+        status: "PENDING",
+        ...ownerFilter,
+    });
 
-    let alreadyPlaced = false;
+    const alreadyPlaced = false;
 
-    if (!order) {
+    if (order) {
+        const completeTotal = Number(
+            body?.grandTotal ?? order.grandTotal
+        );
+
+        const initialPaid = Number(
+            order.advancePaid ??
+            body?.advancePaid ??
+            body?.paidAmount
+        );
+
+        if (
+            !Number.isFinite(completeTotal) ||
+            !Number.isFinite(initialPaid) ||
+            completeTotal <= 0 ||
+            initialPaid <= 0 ||
+            initialPaid > completeTotal
+        ) {
+            throw new Error(
+                "Invalid HDFC draft amounts. Check grandTotal and advancePaid."
+            );
+        }
+
+        const pendingAmount = Math.max(
+            0,
+            Number((completeTotal - initialPaid).toFixed(2))
+        );
+
+        const claimedOrder = await Order.findOneAndUpdate(
+            {
+                _id: order._id,
+                status: "PENDING",
+                ...ownerFilter,
+            },
+            {
+                $set: {
+                    status: "CHARGED",
+                    grandTotal: completeTotal,
+                    advancePaid: initialPaid,
+                    paidAmount: initialPaid,
+                    pendingAmount,
+                    "payment.id": orderId,
+                    "payment.method": "HDFC",
+                    "payment.status":
+                        pendingAmount > 0 ? "Ad Paid" : "Fully Paid",
+                },
+            },
+            {
+                new: true,
+                runValidators: true,
+            }
+        );
+
+        if (!claimedOrder) {
+            const existing = await Order.findOne({
+                hdfc_order_id: orderId,
+                status: "CHARGED",
+                ...ownerFilter,
+            });
+
+            if (existing) {
+                return {
+                    order: existing,
+                    alreadyPlaced: true,
+                };
+            }
+
+            throw new Error("Could not finalize HDFC order draft");
+        }
+
+        order = claimedOrder;
+    } else {
         const existing = await Order.findOne({
             hdfc_order_id: orderId,
             status: "CHARGED",
@@ -203,51 +279,85 @@ const finalizeHdfcCharge = async ({ orderId, orderStatusResp, userId, body }) =>
         });
 
         if (existing) {
-            return { order: existing, alreadyPlaced: true };
+            return {
+                order: existing,
+                alreadyPlaced: true,
+            };
         }
 
         if (!userId || !body) {
-            return { order: null, alreadyPlaced: false };
+            return {
+                order: null,
+                alreadyPlaced: false,
+            };
         }
 
-        const payment = body.payment || {};
+        const completeTotal = Number(body.grandTotal);
+        const initialPaid = Number(
+            body.advancePaid ?? body.paidAmount
+        );
+
+        if (
+            !Number.isFinite(completeTotal) ||
+            !Number.isFinite(initialPaid) ||
+            completeTotal <= 0 ||
+            initialPaid <= 0 ||
+            initialPaid > completeTotal
+        ) {
+            throw new Error(
+                "Invalid HDFC order amounts. Check grandTotal and advancePaid."
+            );
+        }
+
+        if (!Array.isArray(body.products) || body.products.length === 0) {
+            throw new Error("HDFC order products are missing");
+        }
+
+        const pendingAmount = Math.max(
+            0,
+            Number((completeTotal - initialPaid).toFixed(2))
+        );
 
         order = await Order.create({
             ...body,
             hdfc_order_id: orderId,
-            isMutlipleOrder: Array.isArray(body.products) && body.products.length > 1,
+            isMutlipleOrder: body.products.length > 1,
             userId,
             status: "CHARGED",
+            grandTotal: completeTotal,
+            advancePaid: initialPaid,
+            paidAmount: initialPaid,
+            pendingAmount,
             payment: {
-                ...payment,
+                ...(body.payment || {}),
                 id: orderId,
-                status: payment.status || "Pending",
-                method: "HDFC"
-            }
+                method: "HDFC",
+                status:
+                    pendingAmount > 0 ? "Ad Paid" : "Fully Paid",
+            },
         });
 
         try {
             await saveUserBillingDetails(userId, body);
         } catch (saveErr) {
-            console.error("[finalizeHdfcCharge] saving billing details failed:", saveErr?.message);
-        }
-    }
-
-    // The app draft is saved with paidAmount 0; use what was actually charged.
-    if (!order.paidAmount) {
-        const chargedAmount = Number(body?.paidAmount) || Number(orderStatusResp?.amount);
-
-        if (Number.isFinite(chargedAmount) && chargedAmount > 0) {
-            await Order.updateOne({ _id: order._id }, { $set: { paidAmount: chargedAmount } });
-            order.paidAmount = chargedAmount;
+            console.error(
+                "[finalizeHdfcCharge] saving billing details failed:",
+                saveErr?.message
+            );
         }
     }
 
     if (!hasIdentityDocuments(order)) {
-        console.warn("[finalizeHdfcCharge] PAN / driving licence missing on a paid order:", orderId);
+        console.warn(
+            "[finalizeHdfcCharge] PAN / driving licence missing on paid order:",
+            orderId
+        );
     }
 
-    return { order, alreadyPlaced };
+    return {
+        order,
+        alreadyPlaced,
+    };
 };
 
 /*
