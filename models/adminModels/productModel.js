@@ -272,11 +272,36 @@ productSchema.pre("save", async function (next) {
     next();
 })
 
+// Existing text-search index (kept as it was)
 productSchema.index({
     productName: "text",
     description: "text",
     tags: "text",
 });
+
+/* =====================================================================
+   PERFORMANCE INDEXES
+   Without these, MongoDB reads EVERY product document for each request
+   (COLLSCAN). These match the queries used in controller/userController/products.js
+   ===================================================================== */
+
+// getProducts (all products, newest first)
+productSchema.index({ createdAt: -1 });
+
+// getProductByCategory + getProducts with categoryId (filter + newest first)
+productSchema.index({ "category.productCategory": 1, createdAt: -1 });
+
+// getProducts with subcategory filter + similar products in getProductdetails
+productSchema.index({ "category.productSubcategory": 1 });
+
+// similar products in getProductdetails ($or on tags)
+productSchema.index({ tags: 1 });
+
+// getPopularProducts (sort by views)
+productSchema.index({ views: -1 });
+
+// getMaximumAmountOfProduct + priceRange filter
+productSchema.index({ "pricing.finalSalePrice.value": -1 });
 
 const Product = mongoose.model('Product', productSchema)
 export default Product

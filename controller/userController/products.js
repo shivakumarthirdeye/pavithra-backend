@@ -27,6 +27,79 @@ import sendResponse from "../../utils/sendResponse.js";
 
 
 
+/* =====================================================================
+   PERFORMANCE HELPERS
+   ===================================================================== */
+
+// Small in-memory cache (per server process). Stores promises so that
+// many users hitting the same URL at the same moment share ONE db query.
+const CACHE_TTL_MS = 60 * 1000;        // product lists: 60 seconds
+const GOLD_RATE_TTL_MS = 60 * 1000;    // gold rate: 60 seconds
+const CACHE_MAX_ENTRIES = 200;
+
+// Category fields sent inside each product in getProductByCategory.
+// The full category document was being copied into EVERY product in the
+// response; if a category holds big data (image, long text, sub-lists) the
+// payload explodes. Add other field names here ONLY if the app needs them,
+// e.g. 'name image'.
+const CATEGORY_FIELDS = 'name';
+const cache = new Map();
+
+const getCached = (key, ttl, loader) => {
+  const hit = cache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.value;
+
+  const value = loader();
+  cache.set(key, { value, expires: Date.now() + ttl });
+
+  // Do not keep failed results in the cache
+  value.catch(() => cache.delete(key));
+
+  // Keep memory bounded
+  if (cache.size > CACHE_MAX_ENTRIES) {
+    cache.delete(cache.keys().next().value);
+  }
+
+  return value;
+};
+
+// Call this from your admin controllers after a product / gold rate / offer
+// is created, updated or deleted so customers see changes immediately.
+export const clearProductCache = () => cache.clear();
+
+// Gold rate changes rarely, so there is no need to hit the DB on every request
+const getGoldRate = () =>
+  getCached("goldRate", GOLD_RATE_TTL_MS, () =>
+    GoldRate.find().select("k22 k18").lean()
+  );
+
+// Prints how long a step took in the backend terminal
+const startTimer = (label) => {
+  const start = Date.now();
+  return () => console.log(`[PERF] ${label}: ${Date.now() - start}ms`);
+};
+
+// Escape user text before turning it into a RegExp
+const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Optional pagination: ?page=1&limit=20. If "limit" is not sent, everything
+// is returned (same behaviour as before).
+const paginate = (req, res, data) => {
+  const limit = parseInt(req.query.limit, 10);
+  if (!limit || limit < 1) return data;
+
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const total = data.length;
+
+  res.set({
+    "X-Total-Count": String(total),
+    "X-Total-Pages": String(Math.ceil(total / limit)),
+    "Access-Control-Expose-Headers": "X-Total-Count, X-Total-Pages",
+  });
+
+  return data.slice((page - 1) * limit, page * limit);
+};
+
 
 
 
@@ -56,37 +129,21 @@ export function calculatePrice(pricing, discount, goldrate) {
   const polkiCost = pricing?.polkiCost?.value || 0;
   const gstPercentage = pricing?.gst?.value || 0;
 
-  // console.log('goldPrice', goldPrice);
-  // console.log('makingChargesPercentage', makingChargesPercentage);
-  // console.log('stoneCharges', stoneCharges);
-  // console.log('diamondCost', diamondCost);
-  // console.log('polkiCost', polkiCost);
-  // console.log('gstPercentage', gstPercentage);
   // Apply percentage-based making charges
   const makingCharges = (goldPrice * makingChargesPercentage) / 100;
-  // console.log('makingCharges', makingCharges);
-
-  // const makingCharges = (makingChargesPercentage / 100) * goldPrice;
 
   // Calculate subtotal before GST
   const subtotal = goldPrice + makingCharges + stoneCharges + diamondCost + polkiCost;
-  // console.log('subtotal', subtotal);
-
 
   // Apply percentage-based GST
   const gst = (gstPercentage / 100) * subtotal;
-  // console.log('gst', gst);
-
 
   // Total price including GST
   const total = subtotal + gst;
-  // console.log('total', total);
-
 
   // Apply discount if valid
   const discountPercentage = validate ? discount?.discountValue : 0;
   const sellingPrice = total - (total * discountPercentage) / 100;
-  // console.log('sellingPrice', sellingPrice);
 
   // Keep calculation precision and truncate only the final INR prices.
   return {
@@ -100,44 +157,94 @@ export function calculatePrice(pricing, discount, goldrate) {
 
 
 
+
 export const getProductByCategory = async (req, res, next) => {
-  const { id } = req.params
+  const { id } = req.params;
+
+  // Optional paging: ?page=1&limit=20  (limit missing = everything, as before)
+  const limit = parseInt(req.query.limit, 10);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const paged = limit > 0;
 
   try {
-    const products = await Product.find({ 'category.productCategory': id }).populate('category.productCategory').sort({ createdAt: -1 });
+    const done = startTimer(`getProductByCategory ${id}${paged ? ` page ${page}` : ""}`);
 
-    const goldRate = await GoldRate.find();
+    const { data, total } = await getCached(
+      `byCategory:${id}:${paged ? `${page}:${limit}` : "all"}`,
+      CACHE_TTL_MS,
+      async () => {
+        const filter = { 'category.productCategory': id };
 
-    const data = products.map((product) => {
+        let productQuery = Product.find(filter)
+          .select(
+            '_id productName pricing discount status featurerdImage category gold createdAt'
+          )
+          .populate({ path: 'category.productCategory', select: CATEGORY_FIELDS })
+          .sort({ createdAt: -1 });
 
-      const goldrate = String(product?.gold?.type).toLowerCase() === 'k22' ? goldRate[0]?.k22 : goldRate[0]?.k18;
+        // Paging happens IN THE DATABASE, so only one page of products is
+        // ever read from MongoDB and sent to the server.
+        if (paged) {
+          productQuery = productQuery.skip((page - 1) * limit).limit(limit);
+        }
 
-      const { totalPrice, sellingPrice } = calculatePrice(
-        product.pricing,
-        product.discount,
-        goldrate
-      );
-      const validate = validateDiscount(product?.discount)
+        const dbDone = startTimer("getProductByCategory db");
+        const [products, goldRate, count] = await Promise.all([
+          productQuery.lean(),
+          getGoldRate(),
+          paged ? Product.countDocuments(filter) : Promise.resolve(null)
+        ]);
+        dbDone();
 
-      return {
-        _id: product._id,
-        productName: product.productName,
-        discount: validate ? product?.discount?.discountValue : 0,
-        totalPrice,
-        sellingPrice,
-        status: product.status,
-        featurerdImage: product?.featurerdImage,
-        category: product?.category,
-        gold: product?.gold
-      };
-    });
+        const items = products.map((product) => {
+          const goldrate =
+            String(product?.gold?.type).toLowerCase() === 'k22'
+              ? goldRate[0]?.k22
+              : goldRate[0]?.k18;
 
-    return sendResponse(res, 200, data)
+          const { totalPrice, sellingPrice } = calculatePrice(
+            product.pricing,
+            product.discount,
+            goldrate
+          );
+
+          const validate = validateDiscount(product?.discount);
+
+          return {
+            _id: product._id,
+            productName: product.productName,
+            discount: validate ? product?.discount?.discountValue : 0,
+            totalPrice,
+            sellingPrice,
+            status: product.status,
+            featurerdImage: product?.featurerdImage,
+            category: product?.category,
+            gold: product?.gold
+          };
+        });
+
+        return { data: items, total: count };
+      }
+    );
+
+    done();
+    console.log(`[PERF] byCategory ${id}: returned ${data.length} products${total != null ? ` of ${total}` : ""}`);
+
+    if (paged) {
+      res.set({
+        "X-Total-Count": String(total),
+        "X-Total-Pages": String(Math.ceil(total / limit)),
+        "Access-Control-Expose-Headers": "X-Total-Count, X-Total-Pages",
+      });
+    }
+
+    return sendResponse(res, 200, data);
   } catch (err) {
-    console.log(err);
-    return next(new CustomError("Failed to fetch products", 500))
+    console.error('GET PRODUCTS BY CATEGORY ERROR:', err);
+    return next(new CustomError('Failed to fetch products', 500));
   }
 };
+
 
 export const fetchCategoryNames = async (req, res, next) => {
   try {
@@ -146,10 +253,15 @@ export const fetchCategoryNames = async (req, res, next) => {
     // Define filter condition
     const filter = categoryId ? { parentId: categoryId } : {}; // Fetch only subcategories of the selected category
 
-    const categories = await Category
-      .find(filter) // Apply filter
-      .select("name")
-      .lean();
+    const categories = await getCached(
+      `categoryNames:${categoryId || "all"}`,
+      5 * 60 * 1000,
+      () =>
+        Category
+          .find(filter) // Apply filter
+          .select("name")
+          .lean()
+    );
 
     return sendResponse(res, 200, {
       data: categories,
@@ -159,103 +271,115 @@ export const fetchCategoryNames = async (req, res, next) => {
   }
 };
 
+
 export const getProducts = async (req, res, next) => {
   const { categoryId, subcategory, priceRange, sortBy, query } = req.query;
 
   try {
-    // Initialize the filter object
-    let filter = {};
+    const done = startTimer("getProducts");
 
-    // Step 1: Apply categoryId filter if provided
-    if (categoryId) {
-      filter['category.productCategory'] = categoryId;
-    }
+    // Page / limit are NOT part of the cache key: the full filtered + sorted
+    // list is cached once and each page is sliced from it instantly.
+    const cacheKey =
+      "products:" +
+      JSON.stringify({ categoryId, subcategory, priceRange, sortBy, query });
 
-    // Step 2: Apply subcategory filter if provided
-    if (subcategory) {
-      if (Array.isArray(subcategory)) {
-        filter['category.productSubcategory'] = { $in: subcategory };
-      } else {
-        filter['category.productSubcategory'] = subcategory;
+    const data = await getCached(cacheKey, CACHE_TTL_MS, async () => {
+      const filter = {};
+
+      if (categoryId) {
+        filter['category.productCategory'] = categoryId;
       }
-    }
 
-    // Step 3: Apply text search filter if query is provided
-    if (query) {
-      const regexQuery = new RegExp(query, "i"); // Case-insensitive search
-      filter.$or = [
-        { productName: regexQuery },
-        { description: regexQuery },
-        { tags: { $in: [regexQuery] } }
-      ];
-    }
+      if (subcategory) {
+        if (Array.isArray(subcategory)) {
+          filter['category.productSubcategory'] = { $in: subcategory };
+        } else {
+          filter['category.productSubcategory'] = subcategory;
+        }
+      }
 
-    // Step 4: Apply price range filter if provided
-    if (priceRange) {
-      const [minPrice, maxPrice] = priceRange.split("-");
-      filter['pricing.finalSalePrice.value'] = { $gte: minPrice, $lte: maxPrice };
-    }
+      if (query) {
+        const regexQuery = new RegExp(escapeRegex(query), "i");
 
-    // Step 5: Find products with the filters applied
-    let products = await Product.find(filter).sort({ createdAt: -1 });
+        filter.$or = [
+          { productName: regexQuery },
+          { description: regexQuery },
+          { tags: { $in: [regexQuery] } }
+        ];
+      }
 
+      if (priceRange) {
+        const [minPrice, maxPrice] = priceRange.split("-");
 
+        filter['pricing.finalSalePrice.value'] = {
+          $gte: minPrice,
+          $lte: maxPrice
+        };
+      }
 
-    const goldRate = await GoldRate.find();
+      // Products and gold rate are fetched in parallel.
+      // lean() avoids unnecessary Mongoose document hydration.
+      const dbDone = startTimer("getProducts db");
+      const [products, goldRate] = await Promise.all([
+        Product.find(filter)
+          .select(
+            "_id productName description pricing discount status featurerdImage gold createdAt"
+          )
+          .sort({ createdAt: -1 })
+          .lean(),
+        getGoldRate()
+      ]);
+      dbDone();
 
+      let result = products.map((product) => {
+        const goldrate =
+          String(product?.gold?.type).toLowerCase() === 'k22'
+            ? goldRate[0]?.k22
+            : goldRate[0]?.k18;
 
-    // Step 7: Map the products to the desired format
-    let data = products.map((product) => {
+        const { totalPrice, sellingPrice } = calculatePrice(
+          product.pricing,
+          product.discount,
+          goldrate
+        );
 
+        const validate = validateDiscount(product?.discount);
 
-      const goldrate = String(product?.gold?.type).toLowerCase() === 'k22' ? goldRate[0]?.k22 : goldRate[0]?.k18;
+        return {
+          _id: product._id,
+          productName: product.productName,
+          description: product?.description,
+          discount: validate ? product?.discount?.discountValue : 0,
+          totalPrice,
+          sellingPrice,
+          status: product.status,
+          featurerdImage: product?.featurerdImage,
+          gold: product?.gold,
+          createdAt: product?.createdAt
+        };
+      });
 
+      if (sortBy === "readyToShip") {
+        result = result.filter((a) =>
+          a.gold?.orderType === 'Ready to ship orders'
+        );
+      } else if (sortBy === "madeToOrder") {
+        result = result.filter((a) =>
+          a.gold?.orderType === 'Made to orders'
+        );
+      } else if (sortBy === "priceLowToHigh") {
+        result.sort((a, b) => a.sellingPrice - b.sellingPrice);
+      } else if (sortBy === "priceHighToLow") {
+        result.sort((a, b) => b.sellingPrice - a.sellingPrice);
+      }
 
-      const { totalPrice, sellingPrice } = calculatePrice(
-        product.pricing,
-        product.discount,
-        goldrate
-      );
-      const validate = validateDiscount(product?.discount);
-
-      return {
-        _id: product._id,
-        productName: product.productName,
-        description: product?.description,
-        discount: validate ? product?.discount?.discountValue : 0,
-        totalPrice,
-        sellingPrice,
-        status: product.status,
-        featurerdImage: product?.featurerdImage,
-        gold: product?.gold,
-        createdAt: product?.createdAt
-      };
+      return result;
     });
-    // console.log('data========================', data);
 
-    // Step 6: Apply sorting if requested
-    if (sortBy === "readyToShip") {
-      data = data.filter((a) =>
-        a.gold.orderType === 'Ready to ship orders'
-      )
-    }
-    else if (sortBy === "madeToOrder") {
-      data = data.filter((a) =>
-        a.gold.orderType === 'Made to orders'
-      )
-    }
-    else if (sortBy === "priceLowToHigh") {
-      data = data.sort((a, b) =>
-        a.sellingPrice - b.sellingPrice
-      );
-    } else if (sortBy === "priceHighToLow") {
-      data = data.sort((a, b) =>
-        b.sellingPrice - a.sellingPrice
-      );
-    }
+    done();
+    return sendResponse(res, 200, paginate(req, res, data));
 
-    // Step 8: Return the response with the filtered and formatted data
-    return sendResponse(res, 200, data);
   } catch (err) {
     console.log(err);
     return next(new CustomError());
@@ -264,8 +388,10 @@ export const getProducts = async (req, res, next) => {
 
 
 
+
 export const getProductdetails = async (req, res, next) => {
   try {
+    const done = startTimer("getProductdetails");
 
     const { id } = req.params
 
@@ -301,7 +427,20 @@ export const getProductdetails = async (req, res, next) => {
       ],
     };
 
-    const goldRate = await GoldRate.find();
+    // Gold rate, reviews and similar products do not depend on each other,
+    // so they run at the same time instead of one after another.
+    const [goldRate, allreviews, similarProductsRaw] = await Promise.all([
+      getGoldRate(),
+
+      // One reviews query only (approved reviews are filtered below)
+      Review.find({ productId: id }),
+
+      // Fetch similar products (limit to 12 results for performance)
+      Product.find(query)
+        .limit(12)
+        .populate("category.productCategory category.productSubcategory", "name ")
+        .lean()
+    ]);
 
     const goldrate = String(data?.gold?.type).toLowerCase() === 'k22' ? goldRate[0]?.k22 : goldRate[0]?.k18;
 
@@ -311,20 +450,14 @@ export const getProductdetails = async (req, res, next) => {
       goldrate
     );
 
-    const allreviews = await Review.find({ productId: id })
-
-    // Fetch reviews and calculate total rating
-    const reviews = await Review.find({ productId: id, status: 'APPROVED' });
+    // Only approved reviews count towards the rating
+    const reviews = allreviews.filter((review) => review.status === 'APPROVED');
 
     // Calculate average rating out of 5
     const totalRatings = reviews.length;
     const totalRatingValue = reviews.reduce((acc, review) => acc + review.ratings, 0);
     const averageRating = totalRatings > 0 ? (totalRatingValue / totalRatings).toFixed(2) : 0;
 
-    // Fetch similar products (limit to 10 results for performance)
-    const similarProductsRaw = await Product.find(query)
-      .limit(12)
-      .populate("category.productCategory category.productSubcategory", "name ");
     // Process similar products to include price calculations
     const similarProducts = similarProductsRaw.map((product) => {
       const goldrateSimilar = String(product?.gold?.type).toLowerCase() === 'k22' ? goldRate[0]?.k22 : goldRate[0]?.k18;
@@ -336,12 +469,14 @@ export const getProductdetails = async (req, res, next) => {
       );
 
       return {
-        ...product.toObject(),
+        ...product,
         totalPrice,
         sellingPrice,
         mrpdiscount: totalPrice - sellingPrice,
       };
     });
+
+    done();
 
     return sendResponse(res, 200, {
       product: data, allreviews,
@@ -363,14 +498,13 @@ export const incProductCount = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-
-    await Product.findByIdAndUpdate(
+    // Increment and return the updated product in ONE query
+    // (previously this was an update followed by a second findById)
+    const product = await Product.findByIdAndUpdate(
       id,
       { $inc: { views: 1 } },
       { new: true }
     );
-
-    const product = await Product.findById(id);
 
     return res.status(200).json(product);
   } catch (error) {
@@ -380,11 +514,14 @@ export const incProductCount = async (req, res, next) => {
 
 export const getPopularProducts = async (req, res, next) => {
   try {
-    const product = await Product
-      .find()
-      .sort({ views: -1 })
-      .select("productName featurerdImage views")
-      .limit(5)
+    const product = await getCached("popularProducts", CACHE_TTL_MS, () =>
+      Product
+        .find()
+        .sort({ views: -1 })
+        .select("productName featurerdImage views")
+        .limit(5)
+        .lean()
+    );
 
     return sendResponse(res, 200, { data: product })
 
@@ -410,15 +547,18 @@ export const getorder = async (req, res, next) => {
 export const getMaximumAmountOfProduct = async (req, res, next) => {
   try {
 
-    const maxProduct = await Product.findOne()
-      .sort({ "pricing.finalSalePrice.value": -1 }) // Sort in descending order
-      .select("productName pricing.finalSalePrice.value"); // Select only necessary fields
+    const maxProduct = await getCached("maxProductAmount", CACHE_TTL_MS, () =>
+      Product.findOne()
+        .sort({ "pricing.finalSalePrice.value": -1 }) // Sort in descending order
+        .select("productName pricing.finalSalePrice.value") // Select only necessary fields
+        .lean()
+    );
 
-    sendResponse(res, 200, maxProduct)
+    return sendResponse(res, 200, maxProduct)
 
 
   } catch (error) {
-    console.log(err);
+    console.log(error); // was console.log(err) -- `err` was undefined here
     return next(new CustomError())
   }
 }
