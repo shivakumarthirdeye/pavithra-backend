@@ -1,7 +1,7 @@
 import Order from "../../models/commonModel/orderModel.js";
 import Setting from "../../models/commonModel/settingModel.js";
 import User from "../../models/userModels/user_model.js";
-
+import { notifyOrderEvent } from "../../services/userNotificationService.js";
 import { buildOrderFromCart } from "../../utils/bankTransferOrderBuilder.js";
 import { runPostOrderSteps } from "../../utils/bankTransferPostOrder.js";
 
@@ -503,6 +503,7 @@ export const resubmitBankTransfer = async (req, res) => {
             });
         }
 
+
         if (!Array.isArray(order.bankTransfer.history)) {
             order.bankTransfer.history = [];
         }
@@ -759,6 +760,7 @@ const findBankTransferOrder = (id) => {
  * }
  */
 
+
 export const adminVerifyBankTransfer = async (req, res) => {
     try {
         const amountReceived = Number(
@@ -785,6 +787,9 @@ export const adminVerifyBankTransfer = async (req, res) => {
                 message: "Bank transfer order not found",
             });
         }
+
+        const previousVerificationStatus =
+            order.bankTransfer?.verificationStatus;
 
         const amountExpected = Number(
             order.bankTransfer?.amountExpected
@@ -856,6 +861,19 @@ export const adminVerifyBankTransfer = async (req, res) => {
 
         await order.save();
 
+        // Notify only when verification status changes.
+        if (previousVerificationStatus !== "VERIFIED") {
+            notifyOrderEvent(
+                isAdvance ? "advance_payment" : "payment_verified",
+                order
+            ).catch((error) => {
+                console.error(
+                    "[user-notification] bank transfer verification:",
+                    error?.message
+                );
+            });
+        }
+
         console.log(
             "[bank-transfer] Payment VERIFIED:",
             String(order._id)
@@ -894,6 +912,7 @@ export const adminVerifyBankTransfer = async (req, res) => {
  * }
  */
 
+
 export const adminRejectBankTransfer = async (req, res) => {
     try {
         const reason =
@@ -919,6 +938,9 @@ export const adminRejectBankTransfer = async (req, res) => {
             });
         }
 
+        const previousVerificationStatus =
+            order.bankTransfer?.verificationStatus;
+
         reverseVerifiedBankTransfer(order);
 
         order.bankTransfer.verificationStatus =
@@ -934,6 +956,16 @@ export const adminRejectBankTransfer = async (req, res) => {
             new Date();
 
         await order.save();
+
+        // Notify only when payment becomes rejected.
+        if (previousVerificationStatus !== "REJECTED") {
+            notifyOrderEvent("payment_failed", order).catch((error) => {
+                console.error(
+                    "[user-notification] bank transfer rejection:",
+                    error?.message
+                );
+            });
+        }
 
         console.log(
             "[bank-transfer] Payment REJECTED:",

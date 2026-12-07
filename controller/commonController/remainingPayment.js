@@ -1,8 +1,10 @@
+
 import { broadcast } from "../../config/websocket.js";
 import Notification from "../../models/adminModels/notificationModel.js";
 import Order from "../../models/commonModel/orderModel.js";
 import User from "../../models/userModels/user_model.js";
 import CustomError from "../../utils/customError.js";
+import { notifyOrderEvent } from "../../services/userNotificationService.js";
 
 const round2 = (n) =>
     Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -516,6 +518,24 @@ export const reviewRemainingPayment = async (
         }
 
         await order.save();
+
+        // Send customer notification only after the status change is saved.
+        // The unchanged-status early return above prevents duplicate sends.
+        if (nextStatus === "VERIFIED") {
+            notifyOrderEvent("payment_verified", order).catch((error) => {
+                console.error(
+                    "[user-notification] remaining payment verified:",
+                    error?.message
+                );
+            });
+        } else if (nextStatus === "REJECTED") {
+            notifyOrderEvent("payment_failed", order).catch((error) => {
+                console.error(
+                    "[user-notification] remaining payment rejected:",
+                    error?.message
+                );
+            });
+        }
 
         return res.status(200).json({
             success: true,

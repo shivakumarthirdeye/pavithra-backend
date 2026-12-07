@@ -4,8 +4,6 @@ import User from "../models/userModels/user_model.js";
 import mongoose from "mongoose";
 import { getFirebaseMessaging } from "../notifyRate.js";
 
-
-
 // -----------------------------------------------------
 // CUSTOMER NOTIFICATION TEMPLATES
 // -----------------------------------------------------
@@ -16,9 +14,19 @@ export const TEMPLATES = {
     message: `Your order #${ctx.orderNo} for ${ctx.product} has been confirmed.`,
   }),
 
+  order_processing: (ctx) => ({
+    title: "Order Processing",
+    message: `Your order #${ctx.orderNo} is now being processed.`,
+  }),
+
   order_shipped: (ctx) => ({
     title: "Order Shipped",
     message: `Your ${ctx.product} (Order #${ctx.orderNo}) has been shipped and is on its way.`,
+  }),
+
+  order_out_for_delivery: (ctx) => ({
+    title: "Order Out for Delivery",
+    message: `Your ${ctx.product} (Order #${ctx.orderNo}) is out for delivery.`,
   }),
 
   order_delivered: (ctx) => ({
@@ -26,19 +34,19 @@ export const TEMPLATES = {
     message: `Your ${ctx.product} (Order #${ctx.orderNo}) has been delivered.`,
   }),
 
- payment_verified: (ctx) => ({
-  title: "Payment Verified",
-  message: `Your full payment for Order #${ctx.orderNo} has been successfully verified.`,
-}),
+  payment_verified: (ctx) => ({
+    title: "Payment Verified",
+    message: `Your full payment for Order #${ctx.orderNo} has been successfully verified.`,
+  }),
 
- advance_payment: (ctx) => ({
-  title: "Advance Payment Completed",
-  message: `Your ${ctx.percent || 50}% advance payment for Order #${ctx.orderNo} has been verified.`,
-}),
+  advance_payment: (ctx) => ({
+    title: "Advance Payment Completed",
+    message: `Your ${ctx.percent || 50}% advance payment for Order #${ctx.orderNo} has been verified.`,
+  }),
 
   payment_failed: (ctx) => ({
     title: "Payment Verification Failed",
-    message: `Your payment confirmation for Order #${ctx.orderNo} could not be verified. Please re-upload.`,
+    message: `Your payment confirmation for Order #${ctx.orderNo} could not be verified. Please re-upload your payment proof.`,
   }),
 
   product_ready: (ctx) => ({
@@ -175,8 +183,6 @@ export async function createUserNotification({
     data: {
       type: "order_update",
       notificationType: type,
-
-      // FCM also receives the actual order database ID.
       orderId: orderId != null ? String(orderId) : "",
     },
   });
@@ -190,7 +196,6 @@ export async function createUserNotification({
 
 const ORDER_PREFIX = "PJ";
 
-// The order model uses _id as its database order ID.
 function describeOrder(order) {
   const names = (order.products || [])
     .map((product) => product.productName)
@@ -223,6 +228,7 @@ function describeOrder(order) {
 
 const READY_TO_SHIP_MAP = {
   CONFIRMED: "order_confirmed",
+  PROCESSING: "order_processing",
   SHIPPED: "order_shipped",
   DELIVERED: "order_delivered",
 };
@@ -232,7 +238,7 @@ const MADE_TO_ORDER_MAP = {
   "50% ADVANCE PAID": "advance_payment",
   "PRODUCT READY": "product_ready",
   "FULL PAYMENT RECEIVED": "payment_verified",
-  "OUT FOR DELIVERY": "order_shipped",
+  "OUT FOR DELIVERY": "order_out_for_delivery",
   DELIVERED: "order_delivered",
 };
 
@@ -247,8 +253,12 @@ const LEGACY = {
 // -----------------------------------------------------
 
 export function notificationTypeForStatus(status, orderType) {
-  if (status === "NEW" || status === "PROCESSING") {
+  if (status === "NEW") {
     return null;
+  }
+
+  if (status === "PROCESSING") {
+    return "order_processing";
   }
 
   if (orderType === "Made to orders") {
@@ -302,11 +312,7 @@ export async function notifyOrderEvent(type, order, extra = {}) {
       type,
       title,
       message,
-
-      // Customer-visible number.
       orderNo: base.orderNo,
-
-      // Actual database ID.
       orderId: base.orderId,
     });
   } catch (err) {
