@@ -118,6 +118,8 @@ async function sendToTokens(tokens, { title, body, data = {} }) {
    1. GOLD RATE (broadcast to every user with a token)
    ============================================================ */
 
+
+
 export default async function notifyRate(k22, k18) {
     try {
         const users = await User.collection
@@ -125,19 +127,27 @@ export default async function notifyRate(k22, k18) {
             .toArray();
 
         const result = await sendToTokens(extractTokens(users), {
-            title: "Pavithra Jewels - Today's Gold Rate",
-            body: `22K Gold: ₹${k22} | 18K Gold: ₹${k18}`,
-            data: { type: "gold_rate_updated", k22, k18 },
+            title: "PAVITHRA JEWELS -",
+            body: `Today's Gold Rate\n\n22K Gold: ₹${k22}/gram\n18K Gold: ₹${k18}/gram`,
+            data: {
+                type: "gold_rate_updated",
+                k22,
+                k18,
+            },
         });
 
         console.log(
             `Gold-rate push: ${result.successCount} successful, ${result.failureCount} failed.`
         );
+
+        return result;
+
     } catch (error) {
         console.error("Gold-rate notification error:", error);
         throw error;
     }
 }
+
 
 /* ============================================================
    2. ORDER STATUS (only the order's owner)
