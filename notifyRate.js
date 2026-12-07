@@ -119,35 +119,44 @@ async function sendToTokens(tokens, { title, body, data = {} }) {
    ============================================================ */
 
 
-
 export default async function notifyRate(k22, k18) {
     try {
-        const users = await User.collection
-            .find({ "fcmTokens.0": { $exists: true } })
-            .toArray();
+        const messaging = getFirebaseMessaging();
 
-     const result = await sendToTokens(extractTokens(users), {
-    title: "Today's Gold Rate",
-    body: `22K Gold: ₹${k22}/gram\n18K Gold: ₹${k18}/gram`,
+        const messageId = await messaging.send({
+            topic: "gold_rates",
+            notification: {
+                title: "Today's Gold Rate",
+                body: `22K Gold: ₹${k22}/gram\n18K Gold: ₹${k18}/gram`,
+            },
             data: {
                 type: "gold_rate_updated",
-                k22,
-                k18,
+                k22: String(k22),
+                k18: String(k18),
+            },
+            android: {
+                priority: "high",
+                notification: {
+                    channelId: "default",
+                },
+            },
+            apns: {
+                payload: {
+                    aps: {
+                        sound: "default",
+                    },
+                },
             },
         });
 
-        console.log(
-            `Gold-rate push: ${result.successCount} successful, ${result.failureCount} failed.`
-        );
+        console.log("Gold-rate topic notification sent:", messageId);
 
-        return result;
-
+        return { successCount: 1, failureCount: 0 };
     } catch (error) {
         console.error("Gold-rate notification error:", error);
         throw error;
     }
 }
-
 
 /* ============================================================
    2. ORDER STATUS (only the order's owner)
