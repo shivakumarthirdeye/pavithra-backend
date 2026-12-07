@@ -1,3 +1,4 @@
+// [SERVER] server.js (or index.js / app.js, whichever file you pasted)
 import express from 'express';
 import connectDB from './config/db.js';
 import dotenv from 'dotenv';
@@ -11,13 +12,11 @@ import commonRoutes from './routes/commonRoutes.js'
 import { wss } from './config/websocket.js'
 import { userBankTransferRoutes, adminBankTransferRoutes } from './routes/bankTransferRoutes.js'
 import http from 'http'
-import compression from "compression";
 
 
 dotenv.config();
 
 const app = express();
-
 
 // Needed so rate limiting sees each user's real IP when running behind
 // Nginx / a load balancer / a hosting proxy. Without it, all users share
@@ -30,11 +29,6 @@ connectDB();
 
 // Middleware
 app.use(cors())
-
-// gzip/brotli-style compression for all JSON responses.
-// MUST be before the routes. (It was imported before but never enabled.)
-app.use(compression());
-
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan("dev"))
