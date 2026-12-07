@@ -126,9 +126,9 @@ export default async function notifyRate(k22, k18) {
             .find({ "fcmTokens.0": { $exists: true } })
             .toArray();
 
-        const result = await sendToTokens(extractTokens(users), {
-            title: "PAVITHRA JEWELS -",
-            body: `Today's Gold Rate\n\n22K Gold: ₹${k22}/gram\n18K Gold: ₹${k18}/gram`,
+     const result = await sendToTokens(extractTokens(users), {
+    title: "Today's Gold Rate",
+    body: `22K Gold: ₹${k22}/gram\n18K Gold: ₹${k18}/gram`,
             data: {
                 type: "gold_rate_updated",
                 k22,
