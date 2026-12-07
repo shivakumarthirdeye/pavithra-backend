@@ -125,7 +125,7 @@ export default async function notifyRate(k22, k18) {
             .toArray();
 
         const result = await sendToTokens(extractTokens(users), {
-            title: "Pavithra Jewels - Gold Rate Updated",
+            title: "Pavithra Jewels - Today's Gold Rate",
             body: `22K Gold: ₹${k22} | 18K Gold: ₹${k18}`,
             data: { type: "gold_rate_updated", k22, k18 },
         });
@@ -134,7 +134,7 @@ export default async function notifyRate(k22, k18) {
             `Gold-rate push: ${result.successCount} successful, ${result.failureCount} failed.`
         );
     } catch (error) {
-        console.error("Gold-rate notification error:", error.message);
+        console.error("Gold-rate notification error:", error);
         throw error;
     }
 }
