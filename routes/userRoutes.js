@@ -96,9 +96,10 @@ import { getTermsAndCondition } from "../controller/adminController/termsAndCond
 import {
     getMyNotifications,
     markNotificationRead,
-    markAllNotificationsRead
+    markAllNotificationsRead,
+    registerFcmToken,
+    removeFcmToken
 } from "../controller/userController/userNotificationController.js";
-
 const router = Router();
 
 
@@ -281,6 +282,8 @@ router.post("/create-pincode-validation", getPincodeValidation);
 router.get('/notifications', isUser, getMyNotifications);
 router.patch('/notifications/read-all', isUser, markAllNotificationsRead);
 router.patch('/notifications/:id/read', isUser, markNotificationRead);
+router.post('/register-fcm-token', isUser, registerFcmToken);
+router.delete('/register-fcm-token', isUser, removeFcmToken);
 
 
 export default router;

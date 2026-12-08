@@ -36,6 +36,10 @@ dlFileType: { type: String },
         default: "ACTIVE",
         enum: ['ACTIVE', 'INACTIVE']
     },
+    fcmTokens: {
+    type: [String],
+    default: []
+},
     claimedCoupons: [{ type: String }],
     unreadCartCount: { type: Number, default: 0 },
     unreadWishlistCount: { type: Number, default: 0 }

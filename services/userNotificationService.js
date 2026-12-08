@@ -71,7 +71,10 @@ async function sendPushToUser({
   data = {},
 }) {
   try {
-    if (!userId) return;
+    if (!userId) {
+      console.warn("[user-notification] Missing customer userId.");
+      return;
+    }
 
     const idString = String(userId);
 
@@ -86,7 +89,7 @@ async function sendPushToUser({
 
     const tokens = [
       ...new Set(
-        (user?.fcmTokens || [])
+        (Array.isArray(user?.fcmTokens) ? user.fcmTokens : [])
           .map((item) =>
             typeof item === "string" ? item : item?.token
           )
@@ -94,7 +97,12 @@ async function sendPushToUser({
       ),
     ];
 
-    if (!tokens.length) return;
+    if (!tokens.length) {
+      console.warn(
+        `[user-notification] No FCM tokens found for user ${idString}`
+      );
+      return;
+    }
 
     // Firebase data values must all be strings.
     const stringData = Object.fromEntries(
@@ -129,11 +137,22 @@ async function sendPushToUser({
     });
 
     console.log(
-      `[user-notification] push to user ${idString}: ${response.successCount} successful, ${response.failureCount} failed.`
+      `[user-notification] Push to user ${idString}: ${response.successCount} successful, ${response.failureCount} failed.`
     );
+
+    // Log Firebase errors without exposing FCM token values.
+    response.responses.forEach((result, index) => {
+      if (!result.success) {
+        console.error(
+          `[user-notification] FCM token ${index + 1} failed:`,
+          result.error?.code || result.error?.message
+        );
+      }
+    });
+
   } catch (err) {
     console.error(
-      "[user-notification] push failed:",
+      "[user-notification] Push failed:",
       err.message
     );
   }
@@ -160,7 +179,7 @@ export async function createUserNotification({
       title,
       message,
 
-      // Store the actual order database ID, not PJ10245.
+      // Store actual order database ID.
       data:
         orderId != null
           ? {
@@ -170,12 +189,12 @@ export async function createUserNotification({
     });
   } catch (err) {
     console.error(
-      "[user-notification] failed to create:",
+      "[user-notification] Failed to create notification:",
       err.message
     );
   }
 
-  // Send push even if saving the in-app notification fails.
+  // Push delivery is independent of in-app notification saving.
   await sendPushToUser({
     userId,
     title,
@@ -210,7 +229,7 @@ function describeOrder(order) {
         ? String(order._id)
         : null,
 
-    // Display number for the customer.
+    // Display number for customer.
     orderNo: `${ORDER_PREFIX}${order._id}`,
 
     product:
@@ -228,6 +247,7 @@ function describeOrder(order) {
 
 const READY_TO_SHIP_MAP = {
   CONFIRMED: "order_confirmed",
+  "READY TO SHIP": "order_processing",
   PROCESSING: "order_processing",
   SHIPPED: "order_shipped",
   DELIVERED: "order_delivered",
@@ -236,6 +256,7 @@ const READY_TO_SHIP_MAP = {
 const MADE_TO_ORDER_MAP = {
   "NEW ORDER PLACED": "order_confirmed",
   "50% ADVANCE PAID": "advance_payment",
+  "PRODUCTION STARTED": "production_started",
   "PRODUCT READY": "product_ready",
   "FULL PAYMENT RECEIVED": "payment_verified",
   "OUT FOR DELIVERY": "order_out_for_delivery",
@@ -257,16 +278,17 @@ export function notificationTypeForStatus(status, orderType) {
     return null;
   }
 
-  if (status === "PROCESSING") {
-    return "order_processing";
-  }
-
-  if (orderType === "Made to orders") {
+  // Check Made to Order first.
+  if (/made.?to.?order|\bmto\b/i.test(orderType || "")) {
     return (
       MADE_TO_ORDER_MAP[status] ||
       MADE_TO_ORDER_MAP[LEGACY[status]] ||
       null
     );
+  }
+
+  if (status === "PROCESSING") {
+    return "order_processing";
   }
 
   return READY_TO_SHIP_MAP[status] || null;
@@ -280,7 +302,7 @@ export async function notifyOrderEvent(type, order, extra = {}) {
   try {
     if (!order || order._id == null) {
       console.error(
-        "[user-notification] order or order._id is missing"
+        "[user-notification] Order or order._id is missing"
       );
       return null;
     }
@@ -289,7 +311,7 @@ export async function notifyOrderEvent(type, order, extra = {}) {
 
     if (!template) {
       console.error(
-        `[user-notification] unknown type "${type}"`
+        `[user-notification] Unknown notification type "${type}"`
       );
       return null;
     }
@@ -307,6 +329,10 @@ export async function notifyOrderEvent(type, order, extra = {}) {
       ...extra,
     });
 
+    console.log(
+      `[user-notification] Triggered ${type} for order ${base.orderNo}`
+    );
+
     return await createUserNotification({
       userId: base.userId,
       type,
@@ -315,6 +341,7 @@ export async function notifyOrderEvent(type, order, extra = {}) {
       orderNo: base.orderNo,
       orderId: base.orderId,
     });
+
   } catch (err) {
     console.error(
       "[user-notification] notifyOrderEvent failed:",
