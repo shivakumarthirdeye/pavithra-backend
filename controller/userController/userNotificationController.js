@@ -70,18 +70,25 @@ export const registerFcmToken = async (req, res, next) => {
       req.user._id,
       { $addToSet: { fcmTokens: cleanToken } },
       { new: true, runValidators: true }
-    ).select("_id");
+    ).select("_id fcmTokens");
 
     if (!updatedUser) {
       return next(new CustomError("User not found", 404));
     }
 
+    console.log(
+      `[FCM REGISTER] userId=${updatedUser._id} tokenCount=${updatedUser.fcmTokens?.length ?? 0}`
+    );
+
     return res.status(200).json({
       success: true,
-      message: "FCM token registered successfully"
+      message: "FCM token registered successfully",
     });
   } catch (err) {
-    console.error("[user-notification] Token registration failed:", err.message);
+    console.error(
+      "[user-notification] Token registration failed:",
+      err.message
+    );
     next(new CustomError("Could not register FCM token", 500));
   }
 };
