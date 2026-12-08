@@ -249,7 +249,7 @@ const READY_TO_SHIP_MAP = {
   CONFIRMED: "order_confirmed",
   "READY TO SHIP": "order_processing",
   PROCESSING: "order_processing",
-  SHIPPED: "order_shipped",
+  SHIPPED: "order_out_for_delivery",
   DELIVERED: "order_delivered",
 };
 
