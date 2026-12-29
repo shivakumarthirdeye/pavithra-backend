@@ -6,7 +6,6 @@ export const EMAIL_ACCENT_STYLE = `background-color: ${EMAIL_THEME_FALLBACK}; ba
 
 const LOGO_URL = "https://pavithrajewels.com/pavithrajewelslogo.png";
 
-
 export const renderBrandedEmail = ({ header = "", content }) => `
 <!DOCTYPE html>
 <html lang="en">
