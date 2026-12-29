@@ -30,7 +30,7 @@ connectDB();
 const allowedOrigins = [
   "https://pavithra-website.vercel.app",
   "https://pavithra-dashboard.vercel.app",
-  "https://pavithra-admin-dashboard.vercel.app"
+  "https://pavithra-admin-dashboard.vercel.app",
   "https://pavithra.delicod.com",
   "https://www.pavithra.delicod.com",
 
