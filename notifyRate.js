@@ -10,28 +10,28 @@ import { getMessaging } from "firebase-admin/messaging";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const serviceAccountPath = path.join(
-    __dirname,
-    "config",
-    "firebase-service-account.json"
-);
-
-export function getFirebaseMessaging() {
-    if (!fs.existsSync(serviceAccountPath)) {
+// Firebase service account is read from environment variables only.
+// Set FIREBASE_SERVICE_ACCOUNT_BASE64 (base64 of the service account JSON, preferred),
+// or FIREBASE_SERVICE_ACCOUNT (the raw JSON string).
+function loadFirebaseServiceAccount() {
+    const b64 = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
+    const raw = process.env.FIREBASE_SERVICE_ACCOUNT;
+    if (!b64 && !raw) {
         throw new Error(
-            "Firebase service account not found at config/firebase-service-account.json"
+            "Firebase service account not configured. Set FIREBASE_SERVICE_ACCOUNT_BASE64 or FIREBASE_SERVICE_ACCOUNT in the environment."
         );
     }
+    const json = b64 ? Buffer.from(b64, "base64").toString("utf8") : raw;
+    return JSON.parse(json);
+}
 
+export function getFirebaseMessaging() {
     let app;
 
     if (getApps().length > 0) {
         app = getApps()[0];
     } else {
-        const serviceAccount = JSON.parse(
-            fs.readFileSync(serviceAccountPath, "utf8")
-        );
-        app = initializeApp({ credential: cert(serviceAccount) });
+        app = initializeApp({ credential: cert(loadFirebaseServiceAccount()) });
     }
 
     return getMessaging(app);

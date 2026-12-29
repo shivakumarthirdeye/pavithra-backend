@@ -77,6 +77,27 @@ class SimpleLogger {
 /**
  * Singleton class
  */
+// Maps payment config keys to environment variables. Keys whose env var is
+// unset are left out, so validatePaymentConfigs() reports them as missing.
+function loadPaymentConfigsFromEnv() {
+  const env = process.env;
+  const configs = {
+    MERCHANT_ID: env.PAYMENT_MERCHANT_ID,
+    API_KEY: env.PAYMENT_API_KEY,
+    PAYMENT_PAGE_CLIENT_ID: env.PAYMENT_PAGE_CLIENT_ID,
+    BASE_URL: env.PAYMENT_BASE_URL,
+    ENABLE_LOGGING:
+      env.PAYMENT_ENABLE_LOGGING === undefined
+        ? undefined
+        : env.PAYMENT_ENABLE_LOGGING.trim().toLowerCase() === "true",
+    LOGGING_PATH: env.PAYMENT_LOGGING_PATH,
+    RESPONSE_KEY: env.PAYMENT_RESPONSE_KEY,
+  };
+  return Object.fromEntries(
+    Object.entries(configs).filter(([, value]) => value !== undefined)
+  );
+}
+
 class PaymentHandler {
   /**
    * use this as it facilitates with some basic error handling
@@ -89,16 +110,16 @@ class PaymentHandler {
     if (PaymentHandler.paymentHandlerInstance !== undefined)
       return PaymentHandler.paymentHandlerInstance;
     this.paymentConfigs = undefined;
-    const configPath = userSpecifiedConfigPath || "config.json";
+    // Config comes from environment variables only (no config file in the repo).
+    // userSpecifiedConfigPath is kept for call-site compatibility and is ignored.
     try {
-      const config = fs.readFileSync(configPath, "utf-8");
-      this.paymentConfigs = JSON.parse(config);
+      this.paymentConfigs = loadPaymentConfigsFromEnv();
     } catch (error) {
       console.error(
-        "Failed to read configs from file, here's tbe error message:- " +
+        "Failed to read payment configs from environment, here's the error message:- " +
           error.message
       );
-      throw new TypeError("Failed to find/read config file");
+      throw new TypeError("Failed to load payment configs from environment");
     }
     this.validatePaymentConfigs();
     this.logger = new SimpleLogger(this.getLoggingPath());

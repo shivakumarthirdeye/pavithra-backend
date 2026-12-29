@@ -5,3 +5,7 @@ logs/
 *.pem
 # Firebase service account credentials
 *firebase-admin*.json
+
+# Secrets - supplied via environment variables only
+config.json
+config/firebase-service-account.json

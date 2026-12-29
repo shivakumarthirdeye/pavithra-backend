@@ -198,7 +198,7 @@ export const sendConfirmationEmail = async (order, customerName) => {
       `,
     });
 
-    const adminEmail = "pavithrajewels916@gmail.com";
+    const adminEmail = process.env.ADMIN_EMAIL;
     const adminSubject = 'New Order Confirmation';
     const userSubject = 'Congratulations! Your Order Is Confirmed 🎉';
 

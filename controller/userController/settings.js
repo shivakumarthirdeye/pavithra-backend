@@ -471,7 +471,7 @@ export const contactUs = async (req, res, next) => {
         const subject = "Contact Us";
 
         await sendEmail({
-            to: "pavithrajewels916@gmail.com",
+            to: process.env.ADMIN_EMAIL,
             subject,
             html,
         });
