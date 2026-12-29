@@ -36,8 +36,9 @@ const allowedOrigins = [
   // Custom domain variants
   "https://www.pavithrajewels.com",
   "https://pavithrajewels.com",
+  "https://www.pavithrajewels.com/",
   "http://www.pavithrajewels.com",
-  "http://pavithrajewels.com",
+  "https://pavithrajewels.com",
 
   // Local development
   "http://localhost:3000",
