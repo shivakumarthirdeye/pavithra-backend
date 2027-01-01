@@ -34,12 +34,15 @@ const allowedOrigins = [
   "https://pavithra.delicod.com",
   "https://www.pavithra.delicod.com",
 
-  // Custom domain variants
+  // Custom domain variants — website
+  "https://pavithrajewels.com",
   "https://www.pavithrajewels.com",
-  "https://pavithrajewels.com",
-  "https://www.pavithrajewels.com/",
+  "http://pavithrajewels.com",
   "http://www.pavithrajewels.com",
-  "https://pavithrajewels.com",
+
+  // Custom domain variants — admin
+  "https://admin.pavithrajewels.com",
+  "http://admin.pavithrajewels.com",
 
   // Local development
   "http://localhost:3000",
